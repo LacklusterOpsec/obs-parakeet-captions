@@ -3,7 +3,7 @@
 ## 1. Repository and build scaffold
 
 - [x] 1.1 Add the obs-plugintemplate files (`CMakeLists.txt`, `buildspec.json`,
-  `cmake/`, `src/plugin-main.cpp`) pinned to OBS 33.x, and verify
+  `cmake/`, `src/plugin-main.c`) pinned to OBS 33.x, and verify
   `cmake --preset windows-x64` configures without errors
 - [x] 1.2 Build once end to end with `cmake --build --preset windows-x64` and
   verify a plugin DLL is produced under `build_x64`

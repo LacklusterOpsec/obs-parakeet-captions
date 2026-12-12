@@ -53,16 +53,17 @@ and compiles libobs once. Later builds only recompile the plugin.
 ## Install into OBS
 
 Close OBS, then copy the plugin and its data folder into the OBS install (needs
-elevation):
+elevation). OBS resolves a module's data through
+`data\obs-plugins\<module>\`, not next to the DLL:
 
 ```powershell
 $obs = "C:\Program Files\obs-studio"
 gsudo cmd /c "copy /Y build_x64\RelWithDebInfo\obs-parakeet-captions.dll ""$obs\obs-plugins\64bit\"""
-gsudo cmd /c "xcopy /E /I /Y build_x64\rundir\RelWithDebInfo\obs-parakeet-captions ""$obs\obs-plugins\64bit\obs-parakeet-captions\"""
+gsudo cmd /c "xcopy /E /I /Y build_x64\rundir\RelWithDebInfo\obs-parakeet-captions\locale ""$obs\data\obs-plugins\obs-parakeet-captions\locale\"""
 ```
 
-`build_x64\rundir\RelWithDebInfo` mirrors that layout, so it can also be copied
-over an OBS tree wholesale for testing.
+`build_x64\rundir\RelWithDebInfo` mirrors the tree the template expects, so it
+can also be copied over an OBS checkout wholesale for development.
 
 ## Verify a build
 

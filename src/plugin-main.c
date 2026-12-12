@@ -19,16 +19,23 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <obs-module.h>
 #include <plugin-support.h>
 
+#include "parakeet-common.h"
+
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
 bool obs_module_load(void)
 {
-	obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
+	obs_register_source(&parakeet_caption_filter_info);
+	obs_register_source(&parakeet_caption_display_info);
+
+	PC_LOG_INFO("plugin loaded (version %s): %s + %s", PLUGIN_VERSION,
+		    parakeet_caption_filter_info.id,
+		    parakeet_caption_display_info.id);
 	return true;
 }
 
 void obs_module_unload(void)
 {
-	obs_log(LOG_INFO, "plugin unloaded");
+	PC_LOG_INFO("plugin unloaded");
 }
