@@ -113,9 +113,9 @@
 
 - [x] 8.1 Verify OBS exits cleanly with an active streaming filter (no fault,
   library unloaded, thread joined) on Windows
-- [ ] 8.2 Verify repeated enable/disable and model reload cycles do not grow
+- [x] 8.2 Verify repeated enable/disable and model reload cycles do not grow
   memory or leak threads over a five-minute run
-- [ ] 8.3 Verify the plugin survives a missing GPU by reporting the CUDA
+- [x] 8.3 Verify the plugin survives a missing GPU by reporting the CUDA
   failure path once and keeping audio intact
 - [x] 8.4 Package the plugin (DLL + data) and verify a clean OBS install loads it
   from `obs-plugins\64bit` and both objects are usable
