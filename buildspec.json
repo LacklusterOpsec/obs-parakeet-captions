@@ -6,7 +6,7 @@
             "label": "OBS sources",
             "hashes": {
                 "macos": "39751f067bacc13d44b116c5138491b5f1391f91516d3d590d874edd21292291",
-                "windows-x64": "2c8427c10b55ac6d68008df2e9a3e82f4647aaad18f105e30d4713c2de678ccf"
+                "windows-x64": "85A9D6D3DCDB6C972A445E8F0B3C03E1DB9D914E9666C3A94BF0A15DF4CADCE7"
             }
         },
         "prebuilt": {
@@ -15,7 +15,7 @@
             "label": "Pre-Built obs-deps",
             "hashes": {
                 "macos": "495687e63383d1a287684b6e2e9bfe246bb8f156fe265926afb1a325af1edd2a",
-                "windows-x64": "c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
+                "windows-x64": "7508972A867A0EF68C26CD8BDBA61FD999EDD0A92FA9EB9585774DE9BF51BFBE"
             }
         },
         "qt6": {

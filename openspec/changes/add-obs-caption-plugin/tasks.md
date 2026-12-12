@@ -7,8 +7,9 @@
   `cmake --preset windows-x64` configures without errors
 - [ ] 1.2 Build once end to end with `cmake --build --preset windows-x64` and
   verify a plugin DLL is produced under `build_x64`
-- [ ] 1.3 Add `native/` test harness sources copied from the Python project and
-  verify the harness builds (guarded-planes and pass-through checks)
+- [ ] 1.3 Verify the built DLL exports `obs_module_load`, `obs_module_unload`
+  and `obs_module_ver` with `dumpbin /exports`, so a load failure is caught
+  before OBS is involved
 - [ ] 1.4 Write `README.md` with build, install-to-OBS, and model-path steps, and
   verify every command in it runs as written on this machine
 
@@ -26,9 +27,11 @@
 
 ## 3. Audio tap and buffering
 
-- [ ] 3.1 Implement the audio filter callback that copies only
-  `numInputs`/`numOutputs` planes into a single-producer/single-consumer ring and
-  verify the guarded-planes harness passes (2 planes + guard page, exit 0)
+- [ ] 3.1 Implement the audio callback that reads only the non-NULL float
+  planes from `obs_audio_data` (up to `MAX_AV_PLANES`), downmixes to mono,
+  resamples to 16 kHz and pushes into a single-producer/single-consumer ring;
+  verify a host-free test feeds 1, 2 and 8 planes with NULL gaps and produces
+  correct mono output without touching a NULL plane
 - [ ] 3.2 Verify bit-exact pass-through with the harness over at least 1 s of
   signal and both channel values unchanged
 - [ ] 3.3 Add drop-oldest overflow behaviour and verify that a stalled consumer
