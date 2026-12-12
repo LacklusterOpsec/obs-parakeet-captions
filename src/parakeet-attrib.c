@@ -1,0 +1,454 @@
+/*
+ * parakeet-attrib.c - VAD, diarization and speaker-attributed streaming.
+ *
+ * Kept separate from parakeet-api.c because these are a different concern: they
+ * load additional models (VAD, diarization) and expose their own handle types.
+ * The ASR handle stays owned by parakeet-api.
+ */
+
+#include "parakeet-api.h"
+
+#include <windows.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+typedef void *(*load_fn)(const char *);
+typedef void *(*load_component_fn)(const char *, const char *);
+typedef const char *(*load_error_fn)(void);
+typedef const char *(*last_error_fn)(void *);
+typedef void (*free_fn)(void *);
+typedef void (*free_string_fn)(char *);
+
+typedef void *(*vad_begin_fn)(void *, int, const char *);
+typedef char *(*vad_feed_fn)(void *, const float *, int, int);
+typedef void (*vad_free_fn)(void *);
+
+typedef char *(*tnd_json_fn)(void *, void *, const float *, int, int);
+
+typedef void *(*sas_begin_fn)(void *, void *, int);
+typedef int (*sas_feed_fn)(void *, const float *, int, int, void **, int *);
+typedef void (*sas_free_fn)(void *);
+typedef void (*free_sas_fn)(void *, int);
+
+typedef struct parakeet_sas_result {
+	int speaker;
+	char *text;
+	float start;
+	float end;
+	float conf;
+} parakeet_sas_result;
+
+struct pc_pk_vad {
+	HMODULE lib;
+	void *ctx;
+	void *stream;
+	last_error_fn last_error;
+	free_fn free_ctx;
+	free_string_fn free_string;
+	vad_feed_fn feed;
+	vad_free_fn stream_free;
+};
+
+struct pc_pk_diar {
+	HMODULE lib;
+	void *ctx;
+	free_fn free_ctx;
+	free_string_fn free_string;
+	last_error_fn last_error;
+};
+
+struct pc_pk_sas {
+	pc_parakeet *asr;
+	pc_pk_diar *diar;
+	void *stream;
+	sas_feed_fn feed;
+	sas_free_fn stream_free;
+	free_sas_fn free_results;
+};
+
+static void set_err(char *err, size_t len, const char *fmt, ...)
+{
+	va_list args;
+
+	if (!err || len == 0)
+		return;
+	va_start(args, fmt);
+	vsnprintf(err, len, fmt, args);
+	va_end(args);
+}
+
+static void add_library_dir(const char *library_path)
+{
+	wchar_t wide[MAX_PATH];
+	wchar_t *slash;
+
+	if (!library_path || !*library_path)
+		return;
+	if (MultiByteToWideChar(CP_UTF8, 0, library_path, -1, wide, MAX_PATH) == 0)
+		return;
+
+	for (wchar_t *p = wide; *p; ++p) {
+		if (*p == L'/')
+			*p = L'\\';
+	}
+	slash = wcsrchr(wide, L'\\');
+	if (!slash)
+		return;
+	*slash = L'\0';
+	AddDllDirectory(wide);
+}
+
+static HMODULE load_dll(const char *library_path)
+{
+	wchar_t wide[MAX_PATH];
+
+	if (!library_path || !*library_path)
+		return NULL;
+
+	add_library_dir(library_path);
+	if (MultiByteToWideChar(CP_UTF8, 0, library_path, -1, wide, MAX_PATH) == 0)
+		return NULL;
+	for (wchar_t *p = wide; *p; ++p) {
+		if (*p == L'/')
+			*p = L'\\';
+	}
+	return LoadLibraryExW(wide, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+static void append_escaped(char *dst, size_t dst_len, size_t *used, const char *src)
+{
+	while (src && *src) {
+		char c = *src++;
+		if ((c == '"' || c == '\\') && *used + 2 < dst_len) {
+			dst[(*used)++] = '\\';
+			dst[(*used)++] = c;
+		} else if (*used + 1 < dst_len) {
+			dst[(*used)++] = (c == '\n' || c == '\r') ? ' ' : c;
+		}
+	}
+	dst[*used] = '\0';
+}
+
+/* ------------------------------------------------------------------------- */
+/* VAD                                                                       */
+/* ------------------------------------------------------------------------- */
+pc_pk_vad *pc_pk_vad_open(const char *library_path, const char *model_path,
+			  const char *component, char *err, size_t err_len)
+{
+	pc_pk_vad *v;
+	load_fn load = NULL;
+	load_component_fn load_component = NULL;
+	load_error_fn load_error = NULL;
+	vad_begin_fn begin = NULL;
+	HMODULE lib;
+
+	if (!library_path || !*library_path || !model_path || !*model_path) {
+		set_err(err, err_len, "VAD needs a library and a model path");
+		return NULL;
+	}
+
+	lib = load_dll(library_path);
+	if (!lib) {
+		set_err(err, err_len, "could not load '%s'", library_path);
+		return NULL;
+	}
+
+	load = (load_fn)GetProcAddress(lib, "parakeet_capi_load");
+	load_component = (load_component_fn)GetProcAddress(lib, "parakeet_capi_load_component");
+	load_error = (load_error_fn)GetProcAddress(lib, "parakeet_capi_load_error");
+	begin = (vad_begin_fn)GetProcAddress(lib, "parakeet_capi_vad_stream_begin");
+
+	if (!load || !begin) {
+		set_err(err, err_len, "'%s' has no VAD API", library_path);
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	v = calloc(1, sizeof(*v));
+	if (!v) {
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	v->lib = lib;
+	v->last_error = (last_error_fn)GetProcAddress(lib, "parakeet_capi_last_error");
+	v->free_ctx = (free_fn)GetProcAddress(lib, "parakeet_capi_free");
+	v->free_string = (free_string_fn)GetProcAddress(lib, "parakeet_capi_free_string");
+	v->feed = (vad_feed_fn)GetProcAddress(lib, "parakeet_capi_vad_stream_feed_json");
+	v->stream_free = (vad_free_fn)GetProcAddress(lib, "parakeet_capi_vad_stream_free");
+
+	if (component && *component && load_component)
+		v->ctx = load_component(model_path, component);
+	else
+		v->ctx = load(model_path);
+
+	if (!v->ctx) {
+		const char *reason = load_error ? load_error() : NULL;
+		set_err(err, err_len, "could not load VAD model: %s",
+			(reason && *reason) ? reason : "unknown");
+		FreeLibrary(lib);
+		free(v);
+		return NULL;
+	}
+
+	v->stream = begin(v->ctx, 16000, NULL);
+	if (!v->stream) {
+		const char *reason = v->last_error ? v->last_error(v->ctx) : NULL;
+		set_err(err, err_len, "could not start the VAD stream: %s",
+			(reason && *reason) ? reason : "unknown");
+		if (v->free_ctx)
+			v->free_ctx(v->ctx);
+		FreeLibrary(lib);
+		free(v);
+		return NULL;
+	}
+	return v;
+}
+
+int pc_pk_vad_feed(pc_pk_vad *v, const float *pcm, size_t frames, char *out, size_t out_len,
+		   char *err, size_t err_len)
+{
+	char *json;
+
+	if (!v || !v->stream || !v->feed) {
+		set_err(err, err_len, "no VAD stream");
+		return -1;
+	}
+
+	json = v->feed(v->stream, pcm, (int)frames, 0);
+	if (!json) {
+		const char *reason = v->last_error ? v->last_error(v->ctx) : NULL;
+		set_err(err, err_len, "VAD feed failed: %s", (reason && *reason) ? reason : "unknown");
+		return -1;
+	}
+
+	snprintf(out, out_len, "%s", json);
+	if (v->free_string)
+		v->free_string(json);
+	return 0;
+}
+
+void pc_pk_vad_close(pc_pk_vad *v)
+{
+	if (!v)
+		return;
+	if (v->stream && v->stream_free)
+		v->stream_free(v->stream);
+	if (v->ctx && v->free_ctx)
+		v->free_ctx(v->ctx);
+	if (v->lib)
+		FreeLibrary(v->lib);
+	free(v);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Diarization                                                               */
+/* ------------------------------------------------------------------------- */
+pc_pk_diar *pc_pk_diar_open(const char *library_path, const char *model_path,
+			    const char *component, char *err, size_t err_len)
+{
+	pc_pk_diar *d;
+	load_fn load = NULL;
+	load_component_fn load_component = NULL;
+	load_error_fn load_error = NULL;
+	HMODULE lib;
+
+	if (!library_path || !*library_path || !model_path || !*model_path) {
+		set_err(err, err_len, "diarization needs a library and a model path");
+		return NULL;
+	}
+
+	lib = load_dll(library_path);
+	if (!lib) {
+		set_err(err, err_len, "could not load '%s'", library_path);
+		return NULL;
+	}
+
+	load = (load_fn)GetProcAddress(lib, "parakeet_capi_load");
+	load_component = (load_component_fn)GetProcAddress(lib, "parakeet_capi_load_component");
+	load_error = (load_error_fn)GetProcAddress(lib, "parakeet_capi_load_error");
+	if (!load) {
+		set_err(err, err_len, "'%s' has no loader", library_path);
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	d = calloc(1, sizeof(*d));
+	if (!d) {
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	d->lib = lib;
+	d->free_ctx = (free_fn)GetProcAddress(lib, "parakeet_capi_free");
+	d->free_string = (free_string_fn)GetProcAddress(lib, "parakeet_capi_free_string");
+	d->last_error = (last_error_fn)GetProcAddress(lib, "parakeet_capi_last_error");
+
+	if (component && *component && load_component)
+		d->ctx = load_component(model_path, component);
+	else
+		d->ctx = load(model_path);
+
+	if (!d->ctx) {
+		const char *reason = load_error ? load_error() : NULL;
+		set_err(err, err_len, "could not load diarization model: %s",
+			(reason && *reason) ? reason : "unknown");
+		FreeLibrary(lib);
+		free(d);
+		return NULL;
+	}
+	return d;
+}
+
+void pc_pk_diar_close(pc_pk_diar *d)
+{
+	if (!d)
+		return;
+	if (d->ctx && d->free_ctx)
+		d->free_ctx(d->ctx);
+	if (d->lib)
+		FreeLibrary(d->lib);
+	free(d);
+}
+
+int pc_pk_transcribe_diarized_json(pc_parakeet *asr, pc_pk_diar *diar, const float *pcm,
+				   size_t frames, int sample_rate, char *out, size_t out_len,
+				   char *err, size_t err_len)
+{
+	tnd_json_fn fn;
+	char *json;
+	void *asr_ctx;
+
+	if (!asr || !diar || !diar->ctx) {
+		set_err(err, err_len, "diarized transcription needs both models");
+		return -1;
+	}
+
+	asr_ctx = pc_pk_ctx(asr);
+	if (!asr_ctx) {
+		set_err(err, err_len, "no ASR context");
+		return -1;
+	}
+
+	fn = (tnd_json_fn)GetProcAddress(diar->lib, "parakeet_capi_transcribe_and_diarize_json");
+	if (!fn) {
+		set_err(err, err_len, "'parakeet.dll' has no diarized transcription API");
+		return -1;
+	}
+
+	json = fn(asr_ctx, diar->ctx, pcm, (int)frames, sample_rate);
+	if (!json) {
+		const char *reason = diar->last_error ? diar->last_error(diar->ctx) : NULL;
+		set_err(err, err_len, "diarized transcription failed: %s",
+			(reason && *reason) ? reason : "unknown");
+		return -1;
+	}
+
+	snprintf(out, out_len, "%s", json);
+	if (diar->free_string)
+		diar->free_string(json);
+	return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Speaker-attributed streaming ASR                                          */
+/* ------------------------------------------------------------------------- */
+pc_pk_sas *pc_pk_sas_open(pc_parakeet *asr, pc_pk_diar *diar, int latency, char *err,
+			  size_t err_len)
+{
+	pc_pk_sas *s;
+	sas_begin_fn begin;
+	void *asr_ctx;
+
+	if (!asr || !diar || !diar->ctx) {
+		set_err(err, err_len, "speaker attribution needs ASR and diarization models");
+		return NULL;
+	}
+
+	asr_ctx = pc_pk_ctx(asr);
+	if (!asr_ctx) {
+		set_err(err, err_len, "no ASR context");
+		return NULL;
+	}
+
+	begin = (sas_begin_fn)GetProcAddress(diar->lib,
+					     "parakeet_capi_sas_stream_begin_latency");
+	if (!begin) {
+		set_err(err, err_len, "'parakeet.dll' has no speaker-attributed streaming API");
+		return NULL;
+	}
+
+	s = calloc(1, sizeof(*s));
+	if (!s)
+		return NULL;
+
+	s->asr = asr;
+	s->diar = diar;
+	s->feed = (sas_feed_fn)GetProcAddress(diar->lib, "parakeet_capi_sas_stream_feed");
+	s->stream_free = (sas_free_fn)GetProcAddress(diar->lib, "parakeet_capi_sas_stream_free");
+	s->free_results = (free_sas_fn)GetProcAddress(diar->lib, "parakeet_capi_free_sas_results");
+
+	s->stream = begin(asr_ctx, diar->ctx, latency);
+	if (!s->stream) {
+		const char *reason = diar->last_error ? diar->last_error(diar->ctx) : NULL;
+		set_err(err, err_len, "could not start speaker-attributed streaming: %s",
+			(reason && *reason) ? reason : "unknown");
+		free(s);
+		return NULL;
+	}
+	return s;
+}
+
+int pc_pk_sas_feed(pc_pk_sas *s, const float *pcm, size_t frames, int is_last, char *out,
+		   size_t out_len, char *err, size_t err_len)
+{
+	parakeet_sas_result *results = NULL;
+	int count = 0, rc, i;
+	size_t used;
+
+	if (!s || !s->stream || !s->feed) {
+		set_err(err, err_len, "no speaker-attributed stream");
+		return -1;
+	}
+
+	rc = s->feed(s->stream, pcm, (int)frames, is_last, (void **)&results, &count);
+	if (rc != 0) {
+		set_err(err, err_len, "speaker-attributed feed failed");
+		return -1;
+	}
+
+	snprintf(out, out_len, "{\"utterances\":[");
+	used = strlen(out);
+	for (i = 0; i < count; ++i) {
+		int n = snprintf(out + used, out_len - used,
+				 "%s{\"speaker\":%d,\"text\":\"", i ? "," : "",
+				 results[i].speaker);
+		if (n < 0 || (size_t)n >= out_len - used)
+			break;
+		used += (size_t)n;
+		append_escaped(out, out_len, &used, results[i].text ? results[i].text : "");
+		n = snprintf(out + used, out_len - used, "\",\"start\":%.3f,\"end\":%.3f}",
+			     results[i].start, results[i].end);
+		if (n < 0 || (size_t)n >= out_len - used)
+			break;
+		used += (size_t)n;
+	}
+	snprintf(out + used, out_len - used, "]}");
+
+	if (results && s->free_results)
+		s->free_results(results, count);
+	return 0;
+}
+
+void pc_pk_sas_close(pc_pk_sas *s)
+{
+	if (!s)
+		return;
+	if (s->stream && s->stream_free)
+		s->stream_free(s->stream);
+	free(s);
+}

@@ -198,6 +198,11 @@ int pc_pk_abi(const pc_parakeet *pk)
 	return pk ? pk->abi : 0;
 }
 
+void *pc_pk_ctx(pc_parakeet *pk)
+{
+	return pk ? pk->ctx : NULL;
+}
+
 int pc_pk_transcribe(pc_parakeet *pk, const float *pcm, size_t frames, int sample_rate,
 		     const char *language, char *out, size_t out_len, char *err, size_t err_len)
 {

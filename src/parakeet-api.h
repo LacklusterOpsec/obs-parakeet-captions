@@ -19,6 +19,10 @@ void pc_pk_close(pc_parakeet *pk);
 
 int pc_pk_abi(const pc_parakeet *pk);
 
+/* Opaque ASR context, for modules that combine it with another model
+ * (diarization, speaker-attributed streaming). */
+void *pc_pk_ctx(pc_parakeet *pk);
+
 /* Transcribes mono 16 kHz float PCM into `out` (NUL-terminated).
  * Returns 0 on success, -1 on failure (fills `err`). */
 int pc_pk_transcribe(pc_parakeet *pk, const float *pcm, size_t frames, int sample_rate,
@@ -39,3 +43,47 @@ int pc_pk_stream_feed(pc_pk_stream *s, const float *pcm, size_t frames, char *ou
 int pc_pk_stream_finalize(pc_pk_stream *s, char *out, size_t out_len, char *err, size_t err_len);
 
 void pc_pk_stream_close(pc_pk_stream *s);
+
+/* --- VAD ------------------------------------------------------------- */
+typedef struct pc_pk_vad pc_pk_vad;
+
+/* Loads a VAD model (standalone Silero GGUF, or a bundle's `vad` component) and
+ * opens a 16 kHz streaming session. NULL on failure, reason in `err`. */
+pc_pk_vad *pc_pk_vad_open(const char *library_path, const char *model_path,
+			  const char *component, char *err, size_t err_len);
+
+/* Feeds 16 kHz mono PCM. Copies the VAD JSON into `out`:
+ *   {"frame_sec":0.032,"first_frame":N,"events":[{"type":"start","time":…},…]}
+ * Events are reported late: a start may precede this call. */
+int pc_pk_vad_feed(pc_pk_vad *v, const float *pcm, size_t frames, char *out, size_t out_len,
+		   char *err, size_t err_len);
+
+void pc_pk_vad_close(pc_pk_vad *v);
+
+/* --- Speaker attribution --------------------------------------------- */
+typedef struct pc_pk_diar pc_pk_diar;
+
+/* Loads a diarization model (e.g. the bundle's `diar` component). */
+pc_pk_diar *pc_pk_diar_open(const char *library_path, const char *model_path,
+			    const char *component, char *err, size_t err_len);
+void pc_pk_diar_close(pc_pk_diar *diar);
+
+/* ASR + diarization over one segment; copies the JSON document:
+ *   {"speakers":N,"utterances":[{"speaker":0,"text":…,"start":…,"end":…}]} */
+int pc_pk_transcribe_diarized_json(pc_parakeet *asr, pc_pk_diar *diar, const float *pcm,
+				   size_t frames, int sample_rate, char *out, size_t out_len,
+				   char *err, size_t err_len);
+
+/* Speaker-attributed streaming ASR (requires an ASR and a diarization model).
+ * `latency` is 0=model, 1=low, 2=very low, 3=ultra low. */
+typedef struct pc_pk_sas pc_pk_sas;
+
+pc_pk_sas *pc_pk_sas_open(pc_parakeet *asr, pc_pk_diar *diar, int latency, char *err,
+			  size_t err_len);
+
+/* Feeds 16 kHz mono PCM. Copies committed utterances as JSON into `out`:
+ *   {"utterances":[{"speaker":0,"text":…,"start":…,"end":…},…]} */
+int pc_pk_sas_feed(pc_pk_sas *s, const float *pcm, size_t frames, int is_last, char *out,
+		   size_t out_len, char *err, size_t err_len);
+
+void pc_pk_sas_close(pc_pk_sas *s);
