@@ -21,8 +21,9 @@ from this machine, including cache-aware streaming with `<EOU>` events.
   a native OBS plugin (C/C++, libobs, Windows x64) in a new repository.
 - New OBS **audio filter** `Parakeet Captions` applicable to any source; it
   never alters audio.
-- New OBS **text source** `Parakeet Captions Display` that renders the rolling
-  caption lines, so no external file and no `Read from file` indirection.
+- **Caption display** by driving a standard OBS **Text (GDI+) source** that the
+  plugin creates (or the user selects), so styling comes from OBS and no
+  external file is polled.
 - Transcription links `parakeet.dll` in-process: no `parakeet-server`, no HTTP,
   no `ctypes`, no second process.
 - Two transcription modes: cache-aware streaming (word-by-word, commits at
@@ -43,8 +44,8 @@ from this machine, including cache-aware streaming with `<EOU>` events.
 - `caption-transcription`: loading parakeet.cpp models in-process, choosing
   streaming or segmented decoding, and degrading safely when the model, library,
   or GPU is unavailable.
-- `caption-display`: rendering and rolling caption lines inside OBS, including
-  styling, stale-line expiry, and alignment with the recording timeline.
+- `caption-display`: driving a standard OBS text source with the rolling caption
+  set, including creation, selection, rolling limits and cleanup.
 
 ### Modified Capabilities
 

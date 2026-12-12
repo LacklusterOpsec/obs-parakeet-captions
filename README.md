@@ -5,16 +5,17 @@ Native OBS plugin for live captions transcribed locally by
 [`parakeet-caption-bridge`](../parakeet-caption-bridge), which stays as the
 CLI/non-OBS tool.
 
-> **Status: scaffold only.** The plugin currently registers the template's
-> placeholder object. The audio filter and the caption display source are
+> **Status: scaffold only.** The plugin currently registers the audio filter,
+> which passes audio through and drives a text source. Transcription is
 > specified in `openspec/changes/add-obs-caption-plugin` and not implemented yet.
 
 ## What it will be
 
 - **`Parakeet Captions`** — an audio filter for any OBS source. Pass-through:
   it never changes what the stream or recording hears.
-- **`Parakeet Captions Display`** — a source that renders the rolling caption
-  lines. No text file, no second process.
+- **Captions in a text source** — the filter creates (or selects) a standard OBS
+  Text (GDI+) source and keeps it in sync with the rolling caption set. Styling
+  comes from OBS, and there is no text file and no second process.
 - Transcription and streaming live in-process through `parakeet.dll`
   (ABI 11), with the cache-aware EOU model for word-by-word output.
 

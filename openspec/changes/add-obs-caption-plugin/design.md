@@ -49,15 +49,16 @@ that libobs needs; hand-rolling the libobs build is more work and more fragile.
 Trade-off: a first build downloads dependencies and takes a while; the pin
 means an OBS major upgrade requires a rebuild (accepted, it is inherent).
 
-### Two plugin objects: filter + display source
+### Two plugin objects: filter + a driven text source
 
-A filter cannot draw into the canvas, and a source cannot receive audio from
-another source, so the plugin registers both. This mirrors obs-localvocal's
-model that users already know. The filter publishes caption state into a
-plugin-wide registry keyed by its instance; the display source subscribes to one
-entry. Alternative: a single "caption source" that pulls audio through the OBS
-audio graph — rejected, because OBS has no supported way to tap an arbitrary
-source's audio from a non-filter.
+A filter cannot draw into the canvas, and reimplementing styled text (fonts,
+outline, shadow, background, alignment, DPI) is a large amount of work for no
+gain. OBS already has a mature text source. The plugin therefore registers only
+the audio filter, and the filter creates (or selects) a standard
+`text_gdiplus_v3` source and writes caption text into it. This is the approach
+obs-localvocal uses (`LocalVocal Subtitles`, `text_gdiplus_v3`, added to the
+current scene via `obs_frontend_get_current_scene`). Alternative: a custom-draw
+display source — rejected as a renderer reimplementation with worse styling.
 
 ### Link `parakeet.dll` directly
 

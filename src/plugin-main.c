@@ -27,11 +27,9 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 bool obs_module_load(void)
 {
 	obs_register_source(&parakeet_caption_filter_info);
-	obs_register_source(&parakeet_caption_display_info);
 
-	PC_LOG_INFO("plugin loaded (version %s): %s + %s", PLUGIN_VERSION,
-		    parakeet_caption_filter_info.id,
-		    parakeet_caption_display_info.id);
+	PC_LOG_INFO("plugin loaded (version %s): %s", PLUGIN_VERSION,
+		    parakeet_caption_filter_info.id);
 	return true;
 }
 

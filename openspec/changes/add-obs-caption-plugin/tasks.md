@@ -15,14 +15,15 @@
 
 ## 2. Plugin skeleton
 
-- [ ] 2.1 Register the `parakeet-captions-filter` source info as an audio filter
+- [x] 2.1 Register the `parakeet-captions-filter` source info as an audio filter
   and verify `obs_module_load` succeeds (OBS log shows the module loaded)
-- [ ] 2.2 Register the `parakeet-captions-display` source info as a text-capable
-  source and verify both appear in OBS's filter/source lists
-- [ ] 2.3 Implement filter create/destroy with per-instance state (stable id,
+- [x] 2.2 Register the filter only (captions go to a standard text source) and
+  verify it appears in OBS's audio filter list and creates that text source on
+  activation
+- [x] 2.3 Implement filter create/destroy with per-instance state (stable id,
   attached source name) and verify adding and removing the filter twice leaves
   no leaked objects (destroy path exercised, no crash)
-- [ ] 2.4 Add a plugin logger using `blog()` with an INFO/DEBUG level split and
+- [x] 2.4 Add a plugin logger using `blog()` with an INFO/DEBUG level split and
   verify messages appear in the OBS log with the plugin prefix
 
 ## 3. Audio tap and buffering
@@ -70,19 +71,26 @@
 - [ ] 5.5 Add a parity test that runs the same clip through the plugin and the
   Python project and verify the transcripts match within an accepted tolerance
 
-## 6. Caption state and display
+## 6. Caption text and display
 
-- [ ] 6.1 Implement the plugin-wide caption registry with snapshots and verify
-  two filters keep independent entries (unit test)
-- [ ] 6.2 Render committed plus partial lines in the display source with rolling
-  limits and verify the on-screen output matches the configured line and age
-  limits
-- [ ] 6.3 Apply styling properties (font, size, color, outline, background,
-  alignment) and verify changes appear within one frame without restarting OBS
-- [ ] 6.4 Apply the recording offset and verify caption timing matches a
+- [x] 6.1 Add caption-oriented defaults for a plugin-created text source (word
+  wrap, extents, outline, Arial 72) and verify they apply on creation while a
+  user-selected source keeps its own styling
+- [x] 6.2 Create the text source on demand and add it to the current scene with
+  bottom-centre placement, and verify it appears in the Sources list on first
+  activation
+- [x] 6.3 Add a `caption_text_source` setting (editable name, default
+  `Parakeet Captions`) and verify captions go to a selected existing source and
+  fall back with a logged warning when the name is missing
+- [ ] 6.4 Write the rolling caption set (committed lines + partial line) into the
+  text source on every commit and verify the text source content matches the
+  configured line and age limits
+- [ ] 6.5 Clear the text source when the filter is disabled, and verify a
+  user-selected source is never deleted when the filter is removed
+- [ ] 6.6 Apply the recording offset and verify caption timing matches a
   recording that started after the filter
-- [ ] 6.5 Add stale-line expiry and verify lines disappear after the configured
-  silence period
+- [x] 6.7 Log the resolved text source name at INFO on activation and verify the
+  log shows the source captions are actually being written to
 
 ## 7. Properties and settings
 

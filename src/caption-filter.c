@@ -1,22 +1,26 @@
 /*
  * parakeet_captions_filter - audio tap on any OBS source.
  *
- * The filter's only job in this stage is to exist, own its per-instance state
- * and be a well-behaved pass-through: OBS hands us planar float audio and gets
- * the same struct back untouched. Speech capture and transcription attach to
- * filter_audio() later (see openspec tasks group 3/4).
+ * The filter owns its per-instance state, passes audio through untouched, and
+ * keeps a standard OBS text source in sync with the caption set. Speech capture
+ * and transcription attach to filter_audio() later (tasks group 3/4).
  */
 
 #include <obs-module.h>
 #include <plugin-support.h>
-#include <util/platform.h>
 
 #include "parakeet-common.h"
+#include "caption-text.h"
+
+#define DEFAULT_TEXT_SOURCE "Parakeet Captions"
 
 struct caption_filter {
 	obs_source_t *source;
 	char id[64];          /* stable across restarts, saved in settings */
 	char *source_name;    /* the OBS source this filter sits on */
+	char text_name[160];  /* text source captions are written to */
+	obs_source_t *text_source;
+	bool active;
 	uint64_t callbacks;   /* audio callbacks seen */
 	uint64_t frames_seen; /* audio frames seen */
 };
@@ -27,15 +31,36 @@ static const char *filter_get_name(void *unused)
 	return obs_module_text("FilterName");
 }
 
+static void filter_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, "caption_text_source", DEFAULT_TEXT_SOURCE);
+}
+
+/* Grab (or create) the text source. Called on activation and after a settings
+ * change, never from the audio thread. */
+static void filter_resolve_text(struct caption_filter *f)
+{
+	bool created = false;
+
+	if (f->text_source)
+		return;
+
+	f->text_source = pc_text_get_or_create(f->text_name, &created);
+	if (f->text_source)
+		PC_LOG_INFO("filter id=%s writes captions to '%s'%s", f->id, f->text_name,
+			    created ? " (created)" : "");
+}
+
 static void *filter_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct caption_filter *f = bzalloc(sizeof(*f));
 	const char *stored;
+	obs_source_t *parent;
+	const char *name;
 
 	f->source = source;
 
-	/* Saved with the filter, so a display source can keep pointing at the same
-	 * caption stream after OBS restarts. */
+	/* Saved with the filter, so the same text source is used after a restart. */
 	stored = obs_data_get_string(settings, "instance_id");
 	if (stored && *stored) {
 		snprintf(f->id, sizeof(f->id), "%s", stored);
@@ -44,13 +69,31 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 		obs_data_set_string(settings, "instance_id", f->id);
 	}
 
-	{
-		const char *name = obs_source_get_name(source);
-		f->source_name = bstrdup(name ? name : "");
-	}
+	stored = obs_data_get_string(settings, "caption_text_source");
+	snprintf(f->text_name, sizeof(f->text_name), "%s",
+		 (stored && *stored) ? stored : DEFAULT_TEXT_SOURCE);
+
+	/* For a filter, `source` is the filter's own source object: its name is
+	 * "Parakeet Captions", not the source the filter is attached to. */
+	parent = obs_filter_get_parent(source);
+	name = parent ? obs_source_get_name(parent) : NULL;
+	f->source_name = bstrdup(name ? name : "");
+
+	if (!parent)
+		PC_LOG_INFO("filter id=%s created before it has a parent source", f->id);
 
 	PC_LOG_INFO("filter created id=%s source=%s", f->id, f->source_name);
 	return f;
+}
+
+static void filter_clear_text(struct caption_filter *f)
+{
+	if (!f->text_source)
+		return;
+
+	pc_text_set(f->text_source, "");
+	obs_source_release(f->text_source);
+	f->text_source = NULL;
 }
 
 static void filter_destroy(void *data)
@@ -63,8 +106,62 @@ static void filter_destroy(void *data)
 		    (unsigned long long)f->callbacks,
 		    (unsigned long long)f->frames_seen);
 
+	filter_clear_text(f);
 	bfree(f->source_name);
 	bfree(f);
+}
+
+static void filter_activate(void *data)
+{
+	struct caption_filter *f = data;
+	if (!f)
+		return;
+
+	f->active = true;
+	filter_resolve_text(f);
+
+	/* Proves the text plumbing without inventing captions: replaced as soon as
+	 * the first real line commits (tasks group 5). */
+	if (f->text_source)
+		pc_text_set(f->text_source, obs_module_text("Listening"));
+
+	PC_LOG_INFO("filter id=%s activated (captions -> %s)", f->id, f->text_name);
+}
+
+static void filter_deactivate(void *data)
+{
+	struct caption_filter *f = data;
+	if (!f)
+		return;
+
+	f->active = false;
+	filter_clear_text(f);
+	PC_LOG_INFO("filter id=%s deactivated", f->id);
+}
+
+static void filter_remove(void *data, obs_source_t *source)
+{
+	UNUSED_PARAMETER(source);
+	filter_clear_text(data);
+}
+
+static void filter_update(void *data, obs_data_t *settings)
+{
+	struct caption_filter *f = data;
+	const char *name;
+
+	if (!f)
+		return;
+
+	name = obs_data_get_string(settings, "caption_text_source");
+	if (name && strcmp(f->text_name, name) != 0) {
+		snprintf(f->text_name, sizeof(f->text_name), "%s", name);
+		filter_clear_text(f);
+		PC_LOG_INFO("filter id=%s text source changed to '%s'", f->id, f->text_name);
+	}
+
+	if (f->active)
+		filter_resolve_text(f);
 }
 
 static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *audio)
@@ -90,8 +187,22 @@ static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *au
 
 static obs_properties_t *filter_get_properties(void *data)
 {
-	UNUSED_PARAMETER(data);
-	return obs_properties_create();
+	obs_properties_t *props = obs_properties_create();
+	struct caption_filter *f = data;
+	char buf[256];
+
+	obs_properties_add_text(props, "caption_text_source",
+				obs_module_text("CaptionTextSource"), OBS_TEXT_DEFAULT);
+
+	if (f) {
+		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),
+			 (f->source_name && *f->source_name) ? f->source_name : "?");
+		obs_properties_add_text(props, "attached_source", buf, OBS_TEXT_INFO);
+	}
+
+	obs_properties_add_text(props, "status", obs_module_text("StatusPending"),
+				OBS_TEXT_INFO);
+	return props;
 }
 
 struct obs_source_info parakeet_caption_filter_info = {
@@ -101,6 +212,11 @@ struct obs_source_info parakeet_caption_filter_info = {
 	.get_name = filter_get_name,
 	.create = filter_create,
 	.destroy = filter_destroy,
+	.get_defaults = filter_defaults,
 	.get_properties = filter_get_properties,
+	.update = filter_update,
+	.activate = filter_activate,
+	.deactivate = filter_deactivate,
 	.filter_audio = filter_audio,
+	.filter_remove = filter_remove,
 };

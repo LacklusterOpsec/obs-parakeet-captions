@@ -2,80 +2,101 @@
 
 ## Purpose
 
-Showing caption text inside the OBS canvas directly, so the scene does not need
-an external text file, a poll loop, or a second tool to display what was
-recognized.
+Keeping caption text visible in the scene by driving a standard OBS text source,
+so font, outline, shadow, background, alignment and DPI handling come from the
+text source users already know instead of a custom renderer.
 
 ## ADDED Requirements
 
-### Requirement: Captions render as an OBS source
+### Requirement: A text source is created on demand
 
-The plugin SHALL provide a source that draws caption text in the scene, usable
-in any scene and on any canvas resolution.
+When a filter starts and no caption text source exists, the plugin SHALL create
+a `text_gdiplus_v3` source, add it to the current scene, and position it as a
+bottom-centre caption strip.
 
-#### Scenario: Source added to a scene
-- **WHEN** the user adds `Parakeet Captions Display` to a scene
-- **THEN** the most recent caption text is drawn in the program output
+#### Scenario: First activation
+- **WHEN** the filter activates and no caption text source exists
+- **THEN** a text source named `Parakeet Captions` appears in the current scene,
+  styled for captions and placed near the bottom centre
 
-#### Scenario: Scene resolution changes
-- **WHEN** the canvas size or scaling changes
-- **THEN** the caption text is positioned and scaled consistently
+#### Scenario: Scene collection changes
+- **WHEN** the scene collection changes and the caption text source is gone
+- **THEN** the plugin recreates it on the next activation instead of writing to
+  a dangling name
 
-### Requirement: The strip rolls
+### Requirement: An existing text source can be selected
 
-The displayed text SHALL be limited to the configured number of lines and age,
-so it behaves as a live strip rather than a growing transcript.
+The filter SHALL write to the text source named in its properties, so a user can
+style their own source or share one between filters.
 
-#### Scenario: Line limit
-- **WHEN** more lines are produced than the configured maximum
-- **THEN** the oldest lines are removed and the newest remain visible
+#### Scenario: User-selected source
+- **WHEN** the properties name an existing text source
+- **THEN** captions are written there and no new source is created
 
-#### Scenario: Age expiry
-- **WHEN** a caption line is older than the configured duration
-- **THEN** it is removed from the display
+#### Scenario: Selected source is missing
+- **WHEN** the named source does not exist
+- **THEN** the plugin creates a text source with that name, logs it once, and
+  writes captions there
 
-### Requirement: In-progress text is visible
+### Requirement: Caption text replaces, never appends
+
+Each update SHALL set the text source's whole caption content, so the display
+shows the current rolling set rather than a growing transcript.
+
+#### Scenario: New line committed
+- **WHEN** a caption line is committed
+- **THEN** the text source shows the committed lines plus the in-progress line,
+  with older lines dropped by the configured limits
+
+#### Scenario: Idle clearing
+- **WHEN** the configured idle period elapses with no speech
+- **THEN** the text source is blanked instead of keeping the last line forever
+
+### Requirement: The in-progress line is visible
 
 While an utterance is still being decoded, its partial text SHALL appear below
-the committed lines and SHALL be replaced by the committed line when the
-utterance ends.
+the committed lines and be replaced, not duplicated, when the utterance commits.
 
 #### Scenario: Speaking a sentence
 - **WHEN** words are finalized but the utterance has not ended
-- **THEN** those words appear as a trailing, not-yet-committed line
+- **THEN** those words appear as a trailing line
 
 #### Scenario: Utterance ends
 - **WHEN** end of utterance is reached
-- **THEN** the partial line becomes a committed line with no duplicated words
+- **THEN** the partial line becomes a committed line with no repeated words
 
-### Requirement: Presentation is configurable
+### Requirement: Capture settings reach the text source
 
-Font, size, color, outline, alignment, background, and position SHALL be
-configurable with the properties provided by the plugin source, and the settings
-MUST persist in the scene collection.
+The plugin SHALL apply caption-oriented defaults (word wrap, extents, outline,
+font size) only to a source it creates, and MUST NOT overwrite the styling of a
+source the user selected.
 
-#### Scenario: Style changes take effect live
-- **WHEN** the user changes font size or color in the source properties
-- **THEN** the next rendered frame uses the new style without restarting OBS
+#### Scenario: Plugin-created source
+- **WHEN** the plugin creates the text source
+- **THEN** word wrap, extents, outline and font size are set for captions
 
-#### Scenario: Settings survive restart
-- **WHEN** OBS is restarted after styling the caption source
-- **THEN** the same styling is applied
+#### Scenario: User-selected source
+- **WHEN** the user selected an existing text source
+- **THEN** its font and outline settings are left untouched; only text changes
 
-### Requirement: Multiple caption streams can be displayed
+### Requirement: Cleanup respects ownership
 
-When more than one filter is running, the display source SHALL show the stream
-selected by its properties, identified by the filtering instance.
+Disabling the filter SHALL clear the text it wrote. Removing the filter MUST NOT
+delete a text source the user selected, and MAY leave an auto-created one in
+place so the user can style it.
 
-#### Scenario: Two filters, two displays
-- **WHEN** two filters are configured and two display sources select them
-- **THEN** each display shows only its selected stream
+#### Scenario: Filter disabled
+- **WHEN** the user unchecks the filter
+- **THEN** its caption text is cleared from the text source
+
+#### Scenario: Filter removed
+- **WHEN** the user removes the filter
+- **THEN** no text source is deleted and OBS keeps running
 
 ### Requirement: Captions align with the recording
 
-Caption timestamps SHALL be relative to the moment the filter started, and the
-display SHALL apply a configurable offset so captions line up when recording
-started later.
+Caption timestamps SHALL be relative to the moment the filter started, with a
+configurable offset so captions line up with a recording that started later.
 
 #### Scenario: Recording started after the filter
 - **WHEN** the user sets an offset equal to the delay between filter start and

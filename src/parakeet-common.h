@@ -9,8 +9,6 @@
 #define PC_LOG_INFO(...) obs_log(LOG_INFO, __VA_ARGS__)
 #define PC_LOG_DEBUG(...) obs_log(LOG_DEBUG, __VA_ARGS__)
 
-/* Registers an audio filter on any OBS source. Never alters the audio. */
+/* Registers an audio filter on any OBS source. Never alters the audio, and
+ * drives a standard OBS text source with the caption set. */
 extern struct obs_source_info parakeet_caption_filter_info;
-
-/* Renders the rolling caption lines produced by one or more filters. */
-extern struct obs_source_info parakeet_caption_display_info;
