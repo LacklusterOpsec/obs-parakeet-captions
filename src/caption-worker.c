@@ -64,6 +64,7 @@ struct pc_worker {
 	uint64_t frames_in;  /* source-rate frames taken from the ring */
 	uint64_t frames_out; /* 16 kHz frames produced */
 	uint64_t loops;
+	ULONGLONG last_audio_ms;
 	float last_rms;
 
 	char lines[LINE_COUNT][LINE_LEN];
@@ -500,6 +501,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 		w->frames_in += got;
 		w->frames_out += out_frames;
+		w->last_audio_ms = GetTickCount64();
 		w->loops++;
 		if (w->loops == 1) {
 			const float *first = (const float *)planes[0];
@@ -510,10 +512,18 @@ static DWORD WINAPI worker_main(LPVOID param)
 		if ((w->loops % 500) == 0) {
 			/* Cheap liveness signal: silence vs no-audio-at-all is the first
 			 * question when captions do not appear. */
-			PC_LOG_INFO("worker: in=%llus out=%llus words=%d lines=%llu", 
+			ULONGLONG idle_ms = GetTickCount64() - w->last_audio_ms;
+			PC_LOG_INFO("worker: in=%llus out=%llus words=%d lines=%llu dropped=%llu idle=%llus",
 				    (unsigned long long)(w->frames_in / (uint64_t)w->source_rate),
 				    (unsigned long long)(w->frames_out / TARGET_RATE), w->word_count,
-				    (unsigned long long)w->transcribed);
+				    (unsigned long long)w->transcribed,
+				    (unsigned long long)pc_ring_dropped(w->ring),
+				    (unsigned long long)(idle_ms / 1000));
+			/* A quiet source looks identical to a stuck plugin from the
+			 * outside, so say which one it is. */
+			if (idle_ms > 3000)
+				set_status(w, "no audio from source for %llus",
+					   (unsigned long long)(idle_ms / 1000));
 		}
 
 		if (w->streaming) {
