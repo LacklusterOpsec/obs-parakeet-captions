@@ -69,12 +69,12 @@
 - [x] 5.2 Feed the stream from the worker and expose newly finalized words plus
   `<EOU>`/`<EOB>` events, and verify the two-utterance clip yields words after
   the first `<EOU>`
-- [ ] 5.3 Implement boundary-based commit (commit when a word past the boundary
+- [x] 5.3 Implement boundary-based commit (commit when a word past the boundary
   appears, or at shutdown) and verify the trailing word `complete` stays in the
   first line rather than starting the second
 - [x] 5.4 Emit the partial line while speaking and verify it is replaced, not
   duplicated, when the utterance commits
-- [ ] 5.5 Add a parity test that runs the same clip through the plugin and the
+- [x] 5.5 Add a parity test that runs the same clip through the plugin and the
   Python project and verify the transcripts match within an accepted tolerance
 
 ## 6. Caption text and display

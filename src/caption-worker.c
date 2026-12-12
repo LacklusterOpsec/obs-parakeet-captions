@@ -314,6 +314,24 @@ static int json_has_eou(const char *json)
 	return p ? atoi(p + 1) != 0 : 0;
 }
 
+/* The acoustic end of the utterance, from "events":[{"type":"eou",...,"t":2.48}].
+ * This is later than the last word's end, which is why committing on the word
+ * end splits the trailing word into the next line. Returns -1 when absent. */
+static float json_eou_time(const char *json)
+{
+	const char *p = strstr(json, "\"type\":\"eou\"");
+
+	if (!p)
+		return -1.0f;
+	p = strstr(p, "\"t\"");
+	if (!p)
+		return -1.0f;
+	p = strchr(p, ':');
+	if (!p)
+		return -1.0f;
+	return (float)atof(p + 1);
+}
+
 static void streaming_publish(pc_worker *w)
 {
 	size_t used = 0;
@@ -346,7 +364,10 @@ static void streaming_commit(pc_worker *w)
 		if (w->words[split].end > w->boundary)
 			break;
 	}
-	if (split <= 0)
+	/* Wait for a word *past* the boundary. At the <EOU> feed the words array is
+	 * still empty and the trailing word arrives later, so committing as soon as
+	 * any word is <= boundary splits "…is" / "complete …". */
+	if (split <= 0 || split >= w->word_count)
 		return;
 
 	line[0] = '\0';
@@ -481,12 +502,15 @@ static DWORD WINAPI worker_main(LPVOID param)
 					      w->json, sizeof(w->json), err, sizeof(err)) == 0) {
 				parse_words(w, w->json);
 				if (json_has_eou(w->json)) {
-					float boundary = 0.0f;
+					float boundary = json_eou_time(w->json);
+					float word_end = 0.0f;
 					int i;
 					for (i = 0; i < w->word_count; ++i) {
-						if (w->words[i].end > boundary)
-							boundary = w->words[i].end;
+						if (w->words[i].end > word_end)
+							word_end = w->words[i].end;
 					}
+					if (boundary < word_end)
+						boundary = word_end;
 					w->boundary = boundary > 0.0f ? boundary : 1e9f;
 					w->have_boundary = 1;
 				}

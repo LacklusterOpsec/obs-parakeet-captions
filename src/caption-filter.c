@@ -278,11 +278,15 @@ static void filter_update(void *data, obs_data_t *settings)
 		f->max_segment_seconds = seconds;
 	}
 
-	if (f->active) {
+	if (f->active && restart) {
 		filter_stop_worker(f);
 		filter_resolve_text(f);
 		filter_start_worker(f);
-		PC_LOG_INFO("filter id=%s settings applied%s", f->id, restart ? " (worker restarted)" : "");
+		PC_LOG_INFO("filter id=%s settings applied (worker restarted)", f->id);
+	} else if (f->active) {
+		/* OBS calls update for many reasons; do not restart the worker (and
+		 * reload the model) unless a value actually changed. */
+		filter_resolve_text(f);
 	}
 }
 
