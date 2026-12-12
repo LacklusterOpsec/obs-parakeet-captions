@@ -25,11 +25,11 @@
 
 #define TARGET_RATE 16000
 #define READ_CHUNK 4096
-#define SEGMENT_MAX (TARGET_RATE * 12)
+#define SEGMENT_MAX (TARGET_RATE * 30)
 #define MIN_SPEECH_SAMPLES (TARGET_RATE / 5)   /* 200 ms */
 #define END_SILENCE_SAMPLES (TARGET_RATE * 2 / 5) /* 400 ms */
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
-#define LINE_COUNT 3
+#define LINE_COUNT 5
 #define LINE_LEN 512
 
 struct pc_worker {
@@ -51,6 +51,8 @@ struct pc_worker {
 	size_t seg_len;
 	size_t seg_cap;
 	int in_speech;
+	int line_capacity;
+	int segment_max;
 	size_t silence;
 	uint64_t transcribed;
 	uint64_t frames_in;  /* source-rate frames taken from the ring */
@@ -75,8 +77,8 @@ static void push_line(pc_worker *w, const char *text)
 	if (!text || !*text)
 		return;
 
-	if (w->line_count == LINE_COUNT) {
-		memmove(w->lines[0], w->lines[1], (LINE_COUNT - 1) * LINE_LEN);
+	if (w->line_count >= w->line_capacity) {
+		memmove(w->lines[0], w->lines[1], (size_t)(w->line_capacity - 1) * LINE_LEN);
 		w->line_count--;
 	}
 	snprintf(w->lines[w->line_count], LINE_LEN, "%s", text);
@@ -187,7 +189,7 @@ static void feed(pc_worker *w, const float *data, size_t n)
 			keep_preroll(w);
 		}
 
-		if (w->seg_len >= SEGMENT_MAX) {
+		if (w->seg_len >= (size_t)w->segment_max) {
 			transcribe_segment(w);
 			w->seg_len = 0;
 			w->in_speech = 0;
@@ -281,12 +283,24 @@ static DWORD WINAPI worker_main(LPVOID param)
 }
 
 pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
-			   const char *model_path, const char *language, const char *text_name)
+			   const char *model_path, const char *language, const char *text_name,
+			   int lines, int max_segment_seconds)
 {
 	pc_worker *w = calloc(1, sizeof(*w));
 
 	if (!w)
 		return NULL;
+
+	if (lines < 1)
+		lines = 1;
+	if (lines > LINE_COUNT)
+		lines = LINE_COUNT;
+	if (max_segment_seconds < 2)
+		max_segment_seconds = 2;
+	if (max_segment_seconds > 30)
+		max_segment_seconds = 30;
+	w->line_capacity = lines;
+	w->segment_max = max_segment_seconds * TARGET_RATE;
 
 	w->ring = ring;
 	w->source_rate = source_rate > 0 ? source_rate : 48000;

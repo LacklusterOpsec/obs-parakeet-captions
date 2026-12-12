@@ -24,7 +24,7 @@ static void apply_caption_defaults(obs_source_t *source)
 	obs_data_set_bool(settings, "word_wrap", true);
 	obs_data_set_bool(settings, "extents", true);
 	obs_data_set_int(settings, "extents_cx", 1500);
-	obs_data_set_int(settings, "extents_cy", 230);
+	obs_data_set_int(settings, "extents_cy", 340);
 	obs_data_set_bool(settings, "outline", true);
 	obs_data_set_int(settings, "outline_color", 4278190080);
 	obs_data_set_int(settings, "outline_size", 7);

@@ -9,7 +9,8 @@ typedef struct pc_worker pc_worker;
  * worker thread so activation never blocks OBS. Returns NULL only if the thread
  * cannot be created. */
 pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
-			   const char *model_path, const char *language, const char *text_name);
+			   const char *model_path, const char *language, const char *text_name,
+			   int lines, int max_segment_seconds);
 
 void pc_worker_stop(pc_worker *worker);
 

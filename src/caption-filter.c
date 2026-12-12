@@ -35,6 +35,8 @@ struct caption_filter {
 	char model_path[512];
 	char library_path[512];
 	char language[64];
+	int caption_lines;
+	int max_segment_seconds;
 	int sample_rate;      /* OBS mix rate, what the ring holds */
 };
 
@@ -52,6 +54,8 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "model_path", "");
 	obs_data_set_default_string(settings, "library_path", "");
 	obs_data_set_default_string(settings, "language", "en");
+	obs_data_set_default_int(settings, "caption_lines", 3);
+	obs_data_set_default_int(settings, "max_segment_seconds", 6);
 }
 
 static void filter_stop_worker(struct caption_filter *f)
@@ -76,7 +80,8 @@ static void filter_start_worker(struct caption_filter *f)
 
 	text_name = f->text_source ? obs_source_get_name(f->text_source) : f->text_name;
 	f->worker = pc_worker_start(f->ring, f->sample_rate, f->library_path, f->model_path,
-				    f->language, text_name);
+				    f->language, text_name, f->caption_lines,
+				    f->max_segment_seconds);
 	if (!f->worker)
 		PC_LOG_INFO("filter id=%s: could not start the transcription worker", f->id);
 	else
@@ -126,6 +131,8 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	snprintf(f->library_path, sizeof(f->library_path), "%s", stored ? stored : "");
 	stored = obs_data_get_string(settings, "language");
 	snprintf(f->language, sizeof(f->language), "%s", (stored && *stored) ? stored : "en");
+	f->caption_lines = (int)obs_data_get_int(settings, "caption_lines");
+	f->max_segment_seconds = (int)obs_data_get_int(settings, "max_segment_seconds");
 
 	/* For a filter, `source` is the filter's own source object: its name is
 	 * "Parakeet Captions", not the source the filter is attached to. */
@@ -261,6 +268,16 @@ static void filter_update(void *data, obs_data_t *settings)
 	restart = restart || strcmp(f->language, name ? name : "") != 0;
 	snprintf(f->language, sizeof(f->language), "%s", (name && *name) ? name : "en");
 
+	/* Stored as ints so a slider drag does not restart per pixel: only a
+	 * changed value does. */
+	{
+		int lines = (int)obs_data_get_int(settings, "caption_lines");
+		int seconds = (int)obs_data_get_int(settings, "max_segment_seconds");
+		restart = restart || lines != f->caption_lines || seconds != f->max_segment_seconds;
+		f->caption_lines = lines;
+		f->max_segment_seconds = seconds;
+	}
+
 	if (f->active) {
 		filter_stop_worker(f);
 		filter_resolve_text(f);
@@ -353,6 +370,10 @@ static obs_properties_t *filter_get_properties(void *data)
 	obs_properties_add_path(props, "library_path", obs_module_text("LibraryPath"), OBS_PATH_FILE,
 				obs_module_text("LibraryFilter"), NULL);
 	obs_properties_add_text(props, "language", obs_module_text("Language"), OBS_TEXT_DEFAULT);
+	obs_properties_add_int_slider(props, "caption_lines", obs_module_text("CaptionLines"),
+				      1, 5, 1);
+	obs_properties_add_int_slider(props, "max_segment_seconds",
+				      obs_module_text("MaxSegment"), 2, 30, 1);
 
 	if (f) {
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),
