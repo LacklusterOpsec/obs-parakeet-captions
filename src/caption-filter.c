@@ -7,12 +7,17 @@
  */
 
 #include <obs-module.h>
+#include <media-io/audio-io.h>
 #include <plugin-support.h>
 
 #include "parakeet-common.h"
 #include "caption-text.h"
+#include "audio-ring.h"
+#include "audio-tap.h"
 
 #define DEFAULT_TEXT_SOURCE "Parakeet Captions"
+#define TAP_CAPACITY_FRAMES (48000 * 4) /* 4 s at 48 kHz */
+#define TAP_SCRATCH_FRAMES 8192
 
 struct caption_filter {
 	obs_source_t *source;
@@ -23,6 +28,8 @@ struct caption_filter {
 	bool active;
 	uint64_t callbacks;   /* audio callbacks seen */
 	uint64_t frames_seen; /* audio frames seen */
+	pc_ring *ring;        /* audio handoff to the transcription worker */
+	float *scratch;       /* preallocated downmix buffer (audio thread) */
 };
 
 static const char *filter_get_name(void *unused)
@@ -82,6 +89,16 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	if (!parent)
 		PC_LOG_INFO("filter id=%s created before it has a parent source", f->id);
 
+	f->ring = pc_ring_create(TAP_CAPACITY_FRAMES);
+	f->scratch = bmalloc(TAP_SCRATCH_FRAMES * sizeof(float));
+	if (!f->ring || !f->scratch) {
+		PC_LOG_INFO("filter id=%s could not allocate the audio tap", f->id);
+		pc_ring_destroy(f->ring);
+		f->ring = NULL;
+		bfree(f->scratch);
+		f->scratch = NULL;
+	}
+
 	PC_LOG_INFO("filter created id=%s source=%s", f->id, f->source_name);
 	return f;
 }
@@ -107,6 +124,8 @@ static void filter_destroy(void *data)
 		    (unsigned long long)f->frames_seen);
 
 	filter_clear_text(f);
+	pc_ring_destroy(f->ring);
+	bfree(f->scratch);
 	bfree(f->source_name);
 	bfree(f);
 }
@@ -167,6 +186,9 @@ static void filter_update(void *data, obs_data_t *settings)
 static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *audio)
 {
 	struct caption_filter *f = data;
+	float *planes[MAX_AV_PLANES];
+	int channels = 0, c;
+	size_t off = 0;
 
 	if (!f || !audio)
 		return audio;
@@ -174,14 +196,38 @@ static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *au
 	f->callbacks++;
 	f->frames_seen += audio->frames;
 
+	/* Downmix and hand the audio to the worker. Nothing here allocates, locks,
+	 * or touches OBS state: this runs on the audio thread. */
+	if (f->ring && f->scratch) {
+		for (c = 0; c < MAX_AV_PLANES; ++c) {
+			planes[c] = (float *)audio->data[c];
+			if (planes[c])
+				channels = c + 1;
+		}
+
+		while (channels > 0 && off < audio->frames) {
+			float *shifted[MAX_AV_PLANES];
+			size_t n = audio->frames - off;
+
+			if (n > TAP_SCRATCH_FRAMES)
+				n = TAP_SCRATCH_FRAMES;
+
+			for (c = 0; c < channels; ++c)
+				shifted[c] = planes[c] ? planes[c] + off : NULL;
+
+			pc_downmix(f->scratch, shifted, channels, n);
+			pc_ring_write(f->ring, f->scratch, n);
+			off += n;
+		}
+	}
+
 	/* Rate-limited so a 10 ms audio tick cannot flood the log. */
 	if ((f->callbacks % 500) == 0)
-		PC_LOG_DEBUG("filter id=%s callbacks=%llu frames=%llu", f->id,
+		PC_LOG_DEBUG("filter id=%s callbacks=%llu frames=%llu dropped=%llu", f->id,
 			     (unsigned long long)f->callbacks,
-			     (unsigned long long)f->frames_seen);
+			     (unsigned long long)f->frames_seen,
+			     (unsigned long long)pc_ring_dropped(f->ring));
 
-	/* Group 3 copies the non-NULL planes into the ring buffer here. Until
-	 * then the filter is a pure pass-through. */
 	return audio;
 }
 

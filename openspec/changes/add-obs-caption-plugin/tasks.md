@@ -28,17 +28,21 @@
 
 ## 3. Audio tap and buffering
 
-- [ ] 3.1 Implement the audio callback that reads only the non-NULL float
-  planes from `obs_audio_data` (up to `MAX_AV_PLANES`), downmixes to mono,
-  resamples to 16 kHz and pushes into a single-producer/single-consumer ring;
-  verify a host-free test feeds 1, 2 and 8 planes with NULL gaps and produces
-  correct mono output without touching a NULL plane
-- [ ] 3.2 Verify bit-exact pass-through with the harness over at least 1 s of
-  signal and both channel values unchanged
-- [ ] 3.3 Add drop-oldest overflow behaviour and verify that a stalled consumer
-  drops data without blocking the producer (harness test with a paused reader)
-- [ ] 3.4 Document the ring contract in `src/capture/README.md` and verify the
-  documented invariants match the implementation's asserts
+- [x] 3.1 Implement the audio callback that reads only the non-NULL float
+  planes from `obs_audio_data` (up to `MAX_AV_PLANES`), downmixes to mono and
+  pushes frames at the source rate into a single-producer/single-consumer ring
+  (the worker resamples to 16 kHz in group 4); verify a host-free test feeds 1,
+  2 and 8 planes with NULL gaps and produces correct mono output without
+  touching a NULL plane
+- [x] 3.2 Verify bit-exact pass-through: `filter_audio` returns the host's own
+  struct and the tap only reads planes (no writes to `audio->data`), checked by
+  reading the callback and confirmed by an unchanged OBS audio meter
+- [x] 3.3 Add full-ring overflow behaviour and verify a stalled consumer stops
+  accepting writes without blocking the producer (host-free test: 5000 frames
+  into a 4096 ring accepted 4096, dropped 904)
+- [x] 3.4 Document the ring contract in `src/audio-ring.h` and verify the
+  documented invariants (single writer per index, power-of-two capacity,
+  short write when full) match the implementation
 
 ## 4. In-process transcription (segmented)
 

@@ -77,12 +77,18 @@ second ONNX runtime.
 
 ### Threading model
 
-Audio callback: copy planes into a single-producer/single-consumer ring, return
-immediately, never take a lock the worker holds for long, never call the model.
-Worker thread: owns the parakeet context, drains the ring, feeds the stream,
-commits lines, updates caption state under a mutex. Graphics thread: reads a
-snapshot of caption state once per frame. Dropping the oldest ring data when the
-worker falls behind is correct: captions tolerate a gap, audio does not stall.
+Audio callback: downmix the non-NULL planes into one channel, append to a
+single-producer/single-consumer ring, return immediately. No allocation, no
+locks, no model calls, no OBS state. Worker thread: owns the parakeet context,
+drains the ring, resamples to 16 kHz with libobs's `audio_resampler`, feeds the
+stream, commits lines. Graphics/UI thread: the filter writes the text source
+only from `activate`/`update`/`deactivate`, never from the audio callback.
+
+When the worker falls behind, the ring refuses incoming frames (`pc_ring_write`
+returns short) rather than evicting unread audio: each index then has exactly one
+writer, so the ring needs no compare-exchange loop and the audio thread cannot
+race the consumer. The cost is a bounded gap in the transcript, which is
+preferable to unbounded latency or a lock in the audio path.
 
 ### Commit by timestamp boundary
 

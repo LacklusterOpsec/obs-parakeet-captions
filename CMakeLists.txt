@@ -34,6 +34,21 @@ if(ENABLE_QT)
   )
 endif()
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c)
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
+                                           src/audio-ring.c src/audio-tap.c)
+
+# Host-free tests for the audio tap: no OBS, no model.
+enable_testing()
+add_executable(parakeet-caption-audio-tests tests/audio-tap-test.c src/audio-ring.c src/audio-tap.c)
+target_include_directories(parakeet-caption-audio-tests PRIVATE src)
+add_test(NAME audio-tap COMMAND parakeet-caption-audio-tests)
+add_custom_target(check-audio COMMAND parakeet-caption-audio-tests
+                  DEPENDS parakeet-caption-audio-tests)
+
+if(MSVC)
+  # <stdatomic.h> is gated behind this switch in MSVC's C17 mode.
+  target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /experimental:c11atomics)
+  target_compile_options(parakeet-caption-audio-tests PRIVATE /experimental:c11atomics)
+endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

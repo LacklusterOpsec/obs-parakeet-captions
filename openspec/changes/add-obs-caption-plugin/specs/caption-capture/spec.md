@@ -41,8 +41,8 @@ or unavailable transcription MUST NOT stall, drop, or reorder OBS audio.
 
 #### Scenario: Transcriber slower than real time
 - **WHEN** transcription cannot keep up with incoming audio
-- **THEN** the filter continues passing audio and discards its oldest pending
-  audio rather than waiting
+- **THEN** the filter keeps passing audio and stops accepting frames into its own
+  buffer once it is full, instead of waiting or blocking
 
 #### Scenario: Transcriber unavailable
 - **WHEN** no model is loaded or the shared library failed to load
