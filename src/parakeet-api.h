@@ -23,3 +23,19 @@ int pc_pk_abi(const pc_parakeet *pk);
  * Returns 0 on success, -1 on failure (fills `err`). */
 int pc_pk_transcribe(pc_parakeet *pk, const float *pcm, size_t frames, int sample_rate,
 		     const char *language, char *out, size_t out_len, char *err, size_t err_len);
+
+/* Cache-aware streaming session (EOU models). NULL when the model cannot stream. */
+typedef struct pc_pk_stream pc_pk_stream;
+
+pc_pk_stream *pc_pk_stream_open(pc_parakeet *pk, const char *language);
+
+/* Feeds 16 kHz mono PCM. Copies the JSON document into `out`:
+ *   {"text":...,"eou":0/1,"eob":0/1,"events":[...],"words":[{"w","start","end"},...]}
+ * Returns 0 on success, -1 on failure. */
+int pc_pk_stream_feed(pc_pk_stream *s, const float *pcm, size_t frames, char *out, size_t out_len,
+		      char *err, size_t err_len);
+
+/* Flushes the tail; same JSON shape, "eou" typically 0. */
+int pc_pk_stream_finalize(pc_pk_stream *s, char *out, size_t out_len, char *err, size_t err_len);
+
+void pc_pk_stream_close(pc_pk_stream *s);

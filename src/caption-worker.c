@@ -62,6 +62,20 @@ struct pc_worker {
 
 	char lines[LINE_COUNT][LINE_LEN];
 	int line_count;
+
+	/* streaming (cache-aware EOU) state */
+	pc_pk_stream *stream;
+	int streaming;
+	char partial[1024];
+	char json[32768];
+	struct {
+		char w[64];
+		float start;
+		float end;
+	} words[512];
+	int word_count;
+	float boundary;
+	int have_boundary;
 };
 
 static void set_status(pc_worker *w, const char *fmt, ...)
@@ -87,17 +101,23 @@ static void push_line(pc_worker *w, const char *text)
 
 static void publish(pc_worker *w)
 {
-	char text[LINE_COUNT * LINE_LEN + 8];
+	char text[4096];
 	obs_source_t *source;
 	size_t used = 0;
 	int i;
 
 	text[0] = '\0';
 	for (i = 0; i < w->line_count; ++i) {
-		int n = snprintf(text + used, sizeof(text) - used, "%s%s", i ? "\n" : "", w->lines[i]);
+		int n = snprintf(text + used, sizeof(text) - used, "%s%s", used ? "\n" : "", w->lines[i]);
 		if (n < 0 || (size_t)n >= sizeof(text) - used)
 			break;
 		used += (size_t)n;
+	}
+	if (w->partial[0]) {
+		int n = snprintf(text + used, sizeof(text) - used, "%s%s", used ? "\n" : "",
+				 w->partial);
+		if (n > 0 && (size_t)n < sizeof(text) - used)
+			used += (size_t)n;
 	}
 
 	source = obs_get_source_by_name(w->text_name);
@@ -199,6 +219,179 @@ static void feed(pc_worker *w, const float *data, size_t n)
 	}
 }
 
+/* ------------------------------------------------------------------------- */
+/* streaming (cache-aware EOU) helpers                                       */
+/* ------------------------------------------------------------------------- */
+static const char *json_skip_ws(const char *p)
+{
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+		++p;
+	return p;
+}
+
+static int json_string(const char **pp, char *out, size_t out_len)
+{
+	const char *p = *pp;
+	size_t n = 0;
+
+	if (*p != '"')
+		return -1;
+	++p;
+	while (*p && *p != '"') {
+		char c = *p++;
+		if (c == '\\' && *p) {
+			char escaped = *p++;
+			c = (escaped == 'n' || escaped == 't' || escaped == 'r') ? ' ' : escaped;
+		}
+		if (n + 1 < out_len)
+			out[n++] = c;
+	}
+	if (*p == '"')
+		++p;
+	out[n] = '\0';
+	*pp = p;
+	return 0;
+}
+
+static void word_add(pc_worker *w, const char *text, float start, float end)
+{
+	size_t capacity = sizeof(w->words) / sizeof(w->words[0]);
+
+	if (w->word_count >= (int)capacity)
+		return;
+
+	snprintf(w->words[w->word_count].w, sizeof(w->words[0].w), "%s", text);
+	w->words[w->word_count].start = start;
+	w->words[w->word_count].end = end;
+	w->word_count++;
+}
+
+static void parse_words(pc_worker *w, const char *json)
+{
+	const char *p = strstr(json, "\"words\"");
+
+	if (!p)
+		return;
+	p = strchr(p, '[');
+	if (!p)
+		return;
+	++p;
+
+	for (;;) {
+		const char *start_key, *end_key;
+		char text[64];
+		float start = 0.0f, end = 0.0f;
+
+		p = strstr(p, "\"w\"");
+		if (!p)
+			break;
+		p = strchr(p, ':');
+		if (!p)
+			break;
+		p = json_skip_ws(p + 1);
+		if (json_string(&p, text, sizeof(text)) != 0)
+			break;
+
+		start_key = strstr(p, "\"start\"");
+		end_key = strstr(p, "\"end\"");
+		if (start_key)
+			start = (float)atof(strchr(start_key, ':') + 1);
+		if (end_key)
+			end = (float)atof(strchr(end_key, ':') + 1);
+
+		if (*text)
+			word_add(w, text, start, end);
+	}
+}
+
+static int json_has_eou(const char *json)
+{
+	const char *p = strstr(json, "\"eou\"");
+
+	if (!p)
+		return 0;
+	p = strchr(p, ':');
+	return p ? atoi(p + 1) != 0 : 0;
+}
+
+static void streaming_publish(pc_worker *w)
+{
+	size_t used = 0;
+	int i;
+
+	w->partial[0] = '\0';
+	for (i = 0; i < w->word_count; ++i) {
+		int n = snprintf(w->partial + used, sizeof(w->partial) - used, "%s%s",
+				 i ? " " : "", w->words[i].w);
+		if (n < 0 || (size_t)n >= sizeof(w->partial) - used)
+			break;
+		used += (size_t)n;
+	}
+	publish(w);
+}
+
+/* Commit the words that belong to the utterance the <EOU> closed. The decoder
+ * finalizes the last word up to ~1.5 s after the event, so commit only when a
+ * word *past* the boundary appears; otherwise "…is" / "complete …" splits. */
+static void streaming_commit(pc_worker *w)
+{
+	char line[2048];
+	size_t used = 0;
+	int split, i;
+
+	if (!w->have_boundary)
+		return;
+
+	for (split = 0; split < w->word_count; ++split) {
+		if (w->words[split].end > w->boundary)
+			break;
+	}
+	if (split <= 0)
+		return;
+
+	line[0] = '\0';
+	for (i = 0; i < split; ++i) {
+		int n = snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
+				 w->words[i].w);
+		if (n < 0 || (size_t)n >= sizeof(line) - used)
+			break;
+		used += (size_t)n;
+	}
+
+	push_line(w, line);
+	w->transcribed++;
+	PC_LOG_INFO("worker: committed -> %s", line);
+	memmove(&w->words[0], &w->words[split],
+		(size_t)(w->word_count - split) * sizeof(w->words[0]));
+	w->word_count -= split;
+	w->have_boundary = 0;
+	streaming_publish(w);
+}
+
+static void streaming_flush(pc_worker *w)
+{
+	char line[2048];
+	size_t used = 0;
+	int i;
+
+	if (w->word_count <= 0)
+		return;
+
+	line[0] = '\0';
+	for (i = 0; i < w->word_count; ++i) {
+		int n = snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
+				 w->words[i].w);
+		if (n < 0 || (size_t)n >= sizeof(line) - used)
+			break;
+		used += (size_t)n;
+	}
+	push_line(w, line);
+	w->word_count = 0;
+	w->have_boundary = 0;
+	w->partial[0] = '\0';
+	publish(w);
+}
+
 static DWORD WINAPI worker_main(LPVOID param)
 {
 	pc_worker *w = param;
@@ -213,6 +406,15 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 	set_status(w, "model loaded (abi %d)", pc_pk_abi(w->pk));
 	PC_LOG_INFO("worker: model loaded (abi %d, %s)", pc_pk_abi(w->pk), w->model);
+
+	w->stream = pc_pk_stream_open(w->pk, w->language);
+	w->streaming = w->stream != NULL;
+	if (w->streaming) {
+		set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
+		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
+	} else {
+		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
+	}
 
 	src.samples_per_sec = (uint32_t)w->source_rate;
 	src.format = AUDIO_FORMAT_FLOAT;
@@ -266,18 +468,50 @@ static DWORD WINAPI worker_main(LPVOID param)
 		if ((w->loops % 500) == 0) {
 			/* Cheap liveness signal: silence vs no-audio-at-all is the first
 			 * question when captions do not appear. */
-			PC_LOG_INFO("worker: in=%llus out=%llus rms=%.4f speech=%d seg=%.2fs lines=%llu",
+			PC_LOG_INFO("worker: in=%llus out=%llus words=%d lines=%llu", 
 				    (unsigned long long)(w->frames_in / (uint64_t)w->source_rate),
-				    (unsigned long long)(w->frames_out / TARGET_RATE), w->last_rms,
-				    w->in_speech, (double)w->seg_len / TARGET_RATE,
+				    (unsigned long long)(w->frames_out / TARGET_RATE), w->word_count,
 				    (unsigned long long)w->transcribed);
 		}
 
-		feed(w, (const float *)planes[0], out_frames);
+		if (w->streaming) {
+			char err[256];
+
+			if (pc_pk_stream_feed(w->stream, (const float *)planes[0], out_frames,
+					      w->json, sizeof(w->json), err, sizeof(err)) == 0) {
+				parse_words(w, w->json);
+				if (json_has_eou(w->json)) {
+					float boundary = 0.0f;
+					int i;
+					for (i = 0; i < w->word_count; ++i) {
+						if (w->words[i].end > boundary)
+							boundary = w->words[i].end;
+					}
+					w->boundary = boundary > 0.0f ? boundary : 1e9f;
+					w->have_boundary = 1;
+				}
+				streaming_commit(w);
+				streaming_publish(w);
+			} else {
+				set_status(w, "%s", err);
+			}
+		} else {
+			feed(w, (const float *)planes[0], out_frames);
+		}
 	}
 
-	if (w->seg_len >= MIN_SPEECH_SAMPLES)
+	if (w->streaming) {
+		char err[256];
+
+		if (pc_pk_stream_finalize(w->stream, w->json, sizeof(w->json), err, sizeof(err)) == 0) {
+			parse_words(w, w->json);
+			streaming_flush(w);
+		}
+		pc_pk_stream_close(w->stream);
+		w->stream = NULL;
+	} else if (w->seg_len >= MIN_SPEECH_SAMPLES) {
 		transcribe_segment(w);
+	}
 
 	return 0;
 }

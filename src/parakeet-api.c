@@ -18,6 +18,10 @@ typedef void (*free_fn)(void *);
 typedef char *(*transcribe_lang_fn)(void *, const float *, int, int, int, const char *);
 typedef void (*free_string_fn)(char *);
 typedef int (*abi_fn)(void);
+typedef void *(*stream_begin_fn)(void *, const char *);
+typedef char *(*stream_feed_fn)(void *, const float *, int);
+typedef char *(*stream_finalize_fn)(void *);
+typedef void (*stream_free_fn)(void *);
 
 struct pc_parakeet {
 	HMODULE lib;
@@ -27,6 +31,15 @@ struct pc_parakeet {
 	free_fn free_ctx;
 	transcribe_lang_fn transcribe_lang;
 	free_string_fn free_string;
+	stream_begin_fn stream_begin;
+	stream_feed_fn stream_feed;
+	stream_finalize_fn stream_finalize;
+	stream_free_fn stream_free;
+};
+
+struct pc_pk_stream {
+	pc_parakeet *pk;
+	void *stream;
 };
 
 static void set_err(char *err, size_t len, const char *fmt, ...)
@@ -137,6 +150,10 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 	pk->free_ctx = (free_fn)lookup(pk->lib, "parakeet_capi_free");
 	pk->free_string = (free_string_fn)lookup(pk->lib, "parakeet_capi_free_string");
 	pk->transcribe_lang = (transcribe_lang_fn)lookup(pk->lib, "parakeet_capi_transcribe_pcm_lang");
+	pk->stream_begin = (stream_begin_fn)lookup(pk->lib, "parakeet_capi_stream_begin_lang");
+	pk->stream_feed = (stream_feed_fn)lookup(pk->lib, "parakeet_capi_stream_feed_json");
+	pk->stream_finalize = (stream_finalize_fn)lookup(pk->lib, "parakeet_capi_stream_finalize_json");
+	pk->stream_free = (stream_free_fn)lookup(pk->lib, "parakeet_capi_stream_free");
 
 	if (!load || !load_error || !abi_version || !pk->last_error || !pk->free_ctx ||
 	    !pk->free_string || !pk->transcribe_lang) {
@@ -202,4 +219,70 @@ int pc_pk_transcribe(pc_parakeet *pk, const float *pcm, size_t frames, int sampl
 	snprintf(out, out_len, "%s", text);
 	pk->free_string(text);
 	return 0;
+}
+
+static int copy_json(pc_parakeet *pk, char *json, char *out, size_t out_len, char *err,
+		     size_t err_len)
+{
+	const char *reason;
+
+	if (!json) {
+		reason = pk->last_error ? pk->last_error(pk->ctx) : NULL;
+		set_err(err, err_len, "streaming call failed: %s",
+			(reason && *reason) ? reason : "unknown");
+		return -1;
+	}
+
+	snprintf(out, out_len, "%s", json);
+	pk->free_string(json);
+	return 0;
+}
+
+pc_pk_stream *pc_pk_stream_open(pc_parakeet *pk, const char *language)
+{
+	pc_pk_stream *s;
+
+	if (!pk || !pk->ctx || !pk->stream_begin || !pk->stream_feed || !pk->stream_free)
+		return NULL;
+
+	s = calloc(1, sizeof(*s));
+	if (!s)
+		return NULL;
+
+	s->pk = pk;
+	s->stream = pk->stream_begin(pk->ctx, language ? language : "");
+	if (!s->stream) {
+		free(s);
+		return NULL;
+	}
+	return s;
+}
+
+int pc_pk_stream_feed(pc_pk_stream *s, const float *pcm, size_t frames, char *out, size_t out_len,
+		      char *err, size_t err_len)
+{
+	if (!s || !s->stream) {
+		set_err(err, err_len, "no streaming session");
+		return -1;
+	}
+	return copy_json(s->pk, s->pk->stream_feed(s->stream, pcm, (int)frames), out, out_len, err,
+			 err_len);
+}
+
+int pc_pk_stream_finalize(pc_pk_stream *s, char *out, size_t out_len, char *err, size_t err_len)
+{
+	if (!s || !s->stream) {
+		set_err(err, err_len, "no streaming session");
+		return -1;
+	}
+	return copy_json(s->pk, s->pk->stream_finalize(s->stream), out, out_len, err, err_len);
+}
+
+void pc_pk_stream_close(pc_pk_stream *s)
+{
+	if (!s)
+		return;
+	if (s->stream && s->pk->stream_free)
+		s->pk->stream_free(s->stream);
+	free(s);
 }

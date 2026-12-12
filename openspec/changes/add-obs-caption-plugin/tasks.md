@@ -63,16 +63,16 @@
 
 ## 5. Streaming pipeline
 
-- [ ] 5.1 Detect streaming capability at load time and select streaming mode
+- [x] 5.1 Detect streaming capability at load time and select streaming mode
   when available, and verify a non-streaming model falls back to segmented mode
   with captions still produced
-- [ ] 5.2 Feed the stream from the worker and expose newly finalized words plus
+- [x] 5.2 Feed the stream from the worker and expose newly finalized words plus
   `<EOU>`/`<EOB>` events, and verify the two-utterance clip yields words after
   the first `<EOU>`
 - [ ] 5.3 Implement boundary-based commit (commit when a word past the boundary
   appears, or at shutdown) and verify the trailing word `complete` stays in the
   first line rather than starting the second
-- [ ] 5.4 Emit the partial line while speaking and verify it is replaced, not
+- [x] 5.4 Emit the partial line while speaking and verify it is replaced, not
   duplicated, when the utterance commits
 - [ ] 5.5 Add a parity test that runs the same clip through the plugin and the
   Python project and verify the transcripts match within an accepted tolerance
