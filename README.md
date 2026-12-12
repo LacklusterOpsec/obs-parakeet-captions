@@ -76,6 +76,14 @@ dumpbin /exports build_x64\RelWithDebInfo\obs-parakeet-captions.dll | Select-Str
 OBS writes `obs-parakeet-captions loaded` to its log at startup once the plugin
 is installed.
 
+Development checks (no OBS needed):
+
+| Command | Checks |
+| --- | --- |
+| `cmake --build --preset windows-x64 --target check-audio` | ring buffer, downmix, NULL planes |
+| `cmake --build --preset windows-x64 --target check-api` | loader error paths |
+| `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
+
 ## Subtitles (.srt)
 
 Set **Subtitles (.srt)** in the filter properties to a file path and the plugin
