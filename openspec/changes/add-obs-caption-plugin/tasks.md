@@ -2,15 +2,15 @@
 
 ## 1. Repository and build scaffold
 
-- [ ] 1.1 Add the obs-plugintemplate files (`CMakeLists.txt`, `buildspec.json`,
+- [x] 1.1 Add the obs-plugintemplate files (`CMakeLists.txt`, `buildspec.json`,
   `cmake/`, `src/plugin-main.cpp`) pinned to OBS 33.x, and verify
   `cmake --preset windows-x64` configures without errors
-- [ ] 1.2 Build once end to end with `cmake --build --preset windows-x64` and
+- [x] 1.2 Build once end to end with `cmake --build --preset windows-x64` and
   verify a plugin DLL is produced under `build_x64`
-- [ ] 1.3 Verify the built DLL exports `obs_module_load`, `obs_module_unload`
+- [x] 1.3 Verify the built DLL exports `obs_module_load`, `obs_module_unload`
   and `obs_module_ver` with `dumpbin /exports`, so a load failure is caught
   before OBS is involved
-- [ ] 1.4 Write `README.md` with build, install-to-OBS, and model-path steps, and
+- [x] 1.4 Write `README.md` with build, install-to-OBS, and model-path steps, and
   verify every command in it runs as written on this machine
 
 ## 2. Plugin skeleton

@@ -1,59 +1,100 @@
-# OBS Plugin Template
+# obs-parakeet-captions
 
-## Introduction
+Native OBS plugin for live captions transcribed locally by
+[parakeet.cpp](https://github.com/mudler/parakeet.cpp). Successor to
+[`parakeet-caption-bridge`](../parakeet-caption-bridge), which stays as the
+CLI/non-OBS tool.
 
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
+> **Status: scaffold only.** The plugin currently registers the template's
+> placeholder object. The audio filter and the caption display source are
+> specified in `openspec/changes/add-obs-caption-plugin` and not implemented yet.
 
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
+## What it will be
 
-## Supported Build Environments
+- **`Parakeet Captions`** — an audio filter for any OBS source. Pass-through:
+  it never changes what the stream or recording hears.
+- **`Parakeet Captions Display`** — a source that renders the rolling caption
+  lines. No text file, no second process.
+- Transcription and streaming live in-process through `parakeet.dll`
+  (ABI 11), with the cache-aware EOU model for word-by-word output.
 
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
+## Requirements
 
-## Quick Start
+| What | Notes |
+| --- | --- |
+| Windows 10/11 x64 | verified on Windows 11 |
+| OBS Studio 33.0.3 | pinned; a different major needs a rebuild |
+| Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 |
+| CMake 3.28+ | the VS-bundled CMake works |
+| `parakeet.dll` + a GGUF model | runtime inputs, not bundled |
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
+Qt is not a dependency (`ENABLE_QT=OFF`).
 
-## Documentation
+## Build
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+```powershell
+$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 
-Suggested reading to get up and running:
+& $cmake --preset windows-x64      # first run downloads deps and builds libobs (~2 min here)
+& $cmake --build --preset windows-x64
+```
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
+Output:
 
-## GitHub Actions & CI
+```
+build_x64\RelWithDebInfo\obs-parakeet-captions.dll
+build_x64\rundir\RelWithDebInfo\            # DLL + locale, ready to copy
+```
 
-Default GitHub Actions workflows are available for the following repository actions:
+The first configure fetches `.deps/` (obs-deps ~64 MB, obs-studio source ~18 MB)
+and compiles libobs once. Later builds only recompile the plugin.
 
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
+## Install into OBS
 
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
+Close OBS, then copy the plugin and its data folder into the OBS install (needs
+elevation):
 
-### Retrieving build artifacts
+```powershell
+$obs = "C:\Program Files\obs-studio"
+gsudo cmd /c "copy /Y build_x64\RelWithDebInfo\obs-parakeet-captions.dll ""$obs\obs-plugins\64bit\"""
+gsudo cmd /c "xcopy /E /I /Y build_x64\rundir\RelWithDebInfo\obs-parakeet-captions ""$obs\obs-plugins\64bit\obs-parakeet-captions\"""
+```
 
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
+`build_x64\rundir\RelWithDebInfo` mirrors that layout, so it can also be copied
+over an OBS tree wholesale for testing.
 
-### Building a Release
+## Verify a build
 
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
+```powershell
+# module entry points must be exported
+dumpbin /exports build_x64\RelWithDebInfo\obs-parakeet-captions.dll | Select-String obs_module
+```
 
-## Signing and Notarizing on macOS
+OBS writes `obs-parakeet-captions loaded` to its log at startup once the plugin
+is installed.
 
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+## OpenSpec
+
+Planning and progress live in `openspec/`:
+
+```powershell
+openspec list                     # active changes and task progress
+openspec view                     # dashboard
+openspec instructions apply --change add-obs-caption-plugin --json
+```
+
+The change `add-obs-caption-plugin` holds the proposal, three capability specs,
+the design and the task breakdown. Implement by working through `tasks.md` and
+ticking boxes.
+
+## Layout
+
+```
+src/plugin-main.c          module entry point and registered objects
+data/locale/               plugin strings
+cmake/                     obs-plugintemplate build machinery
+openspec/                  specs, changes, task tracking
+buildspec.json             pinned OBS and obs-deps versions
+CMakePresets.json          windows-x64 configure/build presets
+```
