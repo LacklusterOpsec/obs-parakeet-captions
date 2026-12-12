@@ -38,6 +38,7 @@ struct pc_worker {
 	int source_rate;
 	char library[512];
 	char model[512];
+	char component[64];
 	char language[64];
 	char text_name[160];
 	char status[256];
@@ -72,6 +73,7 @@ struct pc_worker {
 	pc_pk_stream *stream;
 	int streaming;
 	char partial[1024];
+	char last_published[4096];
 	char json[32768];
 	struct {
 		char w[64];
@@ -124,6 +126,11 @@ static void publish(pc_worker *w)
 		if (n > 0 && (size_t)n < sizeof(text) - used)
 			used += (size_t)n;
 	}
+
+	/* Called on every feed; only touch OBS when the rendered text changed. */
+	if (strcmp(text, w->last_published) == 0)
+		return;
+	snprintf(w->last_published, sizeof(w->last_published), "%s", text);
 
 	source = obs_get_source_by_name(w->text_name);
 	if (source) {
@@ -432,7 +439,8 @@ static DWORD WINAPI worker_main(LPVOID param)
 	struct resample_info src = {0}, dst = {0};
 	size_t max_out;
 
-	w->pk = pc_pk_open(w->library, w->model, NULL, w->status, sizeof(w->status));
+	w->pk = pc_pk_open(w->library, w->model, w->component[0] ? w->component : NULL, w->status,
+			   sizeof(w->status));
 	if (!w->pk) {
 		PC_LOG_INFO("worker: %s", w->status);
 		return 0;
@@ -565,7 +573,8 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
 			   const char *model_path, const char *language, const char *text_name,
-			   int lines, int max_segment_seconds, const char *srt_path, double srt_offset_s)
+			   int lines, int max_segment_seconds, const char *srt_path, double srt_offset_s,
+			   const char *component)
 {
 	pc_worker *w = calloc(1, sizeof(*w));
 
@@ -587,6 +596,7 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_p
 	w->source_rate = source_rate > 0 ? source_rate : 48000;
 	snprintf(w->library, sizeof(w->library), "%s", library_path ? library_path : "");
 	snprintf(w->model, sizeof(w->model), "%s", model_path ? model_path : "");
+	snprintf(w->component, sizeof(w->component), "%s", component ? component : "");
 	snprintf(w->language, sizeof(w->language), "%s", language ? language : "");
 	snprintf(w->text_name, sizeof(w->text_name), "%s", text_name ? text_name : "");
 	snprintf(w->srt_path, sizeof(w->srt_path), "%s", srt_path ? srt_path : "");

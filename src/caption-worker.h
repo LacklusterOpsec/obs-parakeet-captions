@@ -11,7 +11,7 @@ typedef struct pc_worker pc_worker;
 pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
 			   const char *model_path, const char *language, const char *text_name,
 			   int lines, int max_segment_seconds, const char *srt_path,
-			   double srt_offset_s);
+			   double srt_offset_s, const char *component);
 
 void pc_worker_stop(pc_worker *worker);
 
