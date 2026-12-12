@@ -91,7 +91,7 @@
 - [ ] 6.4 Write the rolling caption set (committed lines + partial line) into the
   text source on every commit and verify the text source content matches the
   configured line and age limits
-- [ ] 6.5 Clear the text source when the filter is disabled, and verify a
+- [x] 6.5 Clear the text source when the filter is disabled, and verify a
   user-selected source is never deleted when the filter is removed
 - [ ] 6.6 Apply the recording offset and verify caption timing matches a
   recording that started after the filter
@@ -100,18 +100,18 @@
 
 ## 7. Properties and settings
 
-- [ ] 7.1 Build the filter properties dialog (model path, library path, language,
+- [x] 7.1 Build the filter properties dialog (model path, library path, language,
   mode, line limits) and verify values persist after an OBS restart
-- [ ] 7.2 Add a browse button for GGUF selection and verify the chosen path is
+- [x] 7.2 Add a browse button for GGUF selection and verify the chosen path is
   stored relative-safe and displayed on reopen
-- [ ] 7.3 Show load status and the last error in the dialog and verify a bad
+- [x] 7.3 Show load status and the last error in the dialog and verify a bad
   path produces a visible message rather than silent failure
-- [ ] 7.4 Apply settings changes live (model reload, mode switch) and verify
+- [x] 7.4 Apply settings changes live (model reload, mode switch) and verify
   captioning resumes without removing the filter
 
 ## 8. Robustness and release
 
-- [ ] 8.1 Verify OBS exits cleanly with an active streaming filter (no fault,
+- [x] 8.1 Verify OBS exits cleanly with an active streaming filter (no fault,
   library unloaded, thread joined) on Windows
 - [ ] 8.2 Verify repeated enable/disable and model reload cycles do not grow
   memory or leak threads over a five-minute run
