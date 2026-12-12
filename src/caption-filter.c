@@ -52,10 +52,10 @@ static void filter_resolve_text(struct caption_filter *f)
 	if (f->text_source)
 		return;
 
-	f->text_source = pc_text_get_or_create(f->text_name, &created);
+	f->text_source = pc_text_resolve(f->text_name, DEFAULT_TEXT_SOURCE, &created);
 	if (f->text_source)
-		PC_LOG_INFO("filter id=%s writes captions to '%s'%s", f->id, f->text_name,
-			    created ? " (created)" : "");
+		PC_LOG_INFO("filter id=%s writes captions to '%s'%s", f->id,
+			    obs_source_get_name(f->text_source), created ? " (created)" : "");
 }
 
 static void *filter_create(obs_data_t *settings, obs_source_t *source)
@@ -231,14 +231,36 @@ static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *au
 	return audio;
 }
 
+static bool enum_text_sources(void *param, obs_source_t *source)
+{
+	obs_property_t *list = param;
+	const char *id = obs_source_get_id(source);
+	const char *name = obs_source_get_name(source);
+
+	if (!id || !name || !*name)
+		return true;
+
+	if (strcmp(id, "text_gdiplus_v3") == 0 || strcmp(id, "text_gdiplus_v2") == 0 ||
+	    strcmp(id, "text_ft2_source_v2") == 0)
+		obs_property_list_add_string(list, name, name);
+
+	return true;
+}
+
 static obs_properties_t *filter_get_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
+	obs_property_t *source_list;
 	struct caption_filter *f = data;
 	char buf[256];
 
-	obs_properties_add_text(props, "caption_text_source",
-				obs_module_text("CaptionTextSource"), OBS_TEXT_DEFAULT);
+	/* A dropdown, not a text field: OBS fires `update` on every keystroke of a
+	 * text property, and creating a source per character litters the scene. */
+	source_list = obs_properties_add_list(props, "caption_text_source",
+					      obs_module_text("CaptionTextSource"),
+					      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(source_list, obs_module_text("AutoCreateText"), "");
+	obs_enum_sources(enum_text_sources, source_list);
 
 	if (f) {
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),

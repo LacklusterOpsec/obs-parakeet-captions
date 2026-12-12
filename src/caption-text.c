@@ -80,9 +80,9 @@ static void place_in_current_scene(obs_source_t *source)
 	obs_source_release(scene_source);
 }
 
-obs_source_t *pc_text_get_or_create(const char *name, bool *created)
+obs_source_t *pc_text_resolve(const char *selected, const char *fallback, bool *created)
 {
-	const char *wanted = (name && *name) ? name : DEFAULT_TEXT_SOURCE;
+	const char *wanted = (selected && *selected) ? selected : fallback;
 	obs_source_t *source = obs_get_source_by_name(wanted);
 
 	if (created)
@@ -90,6 +90,16 @@ obs_source_t *pc_text_get_or_create(const char *name, bool *created)
 
 	if (source)
 		return source;
+
+	/* A name that no longer exists must not come back as a new source: that is
+	 * how a mistyped or deleted source used to spawn duplicates. */
+	if (strcmp(wanted, fallback) != 0) {
+		PC_LOG_INFO("text source '%s' not found; falling back to '%s'", wanted, fallback);
+		source = obs_get_source_by_name(fallback);
+		if (source)
+			return source;
+		wanted = fallback;
+	}
 
 	source = obs_source_create("text_gdiplus_v3", wanted, NULL, NULL);
 	if (!source) {
