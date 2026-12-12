@@ -76,6 +76,26 @@ dumpbin /exports build_x64\RelWithDebInfo\obs-parakeet-captions.dll | Select-Str
 OBS writes `obs-parakeet-captions loaded` to its log at startup once the plugin
 is installed.
 
+## Subtitles (.srt)
+
+Set **Subtitles (.srt)** in the filter properties to a file path and the plugin
+writes one cue per committed line, using the model's word timestamps. The file
+is rewritten whole on every cue, so a reader never sees a partial entry.
+
+**SRT offset (seconds)** shifts every cue; use it when the recording started
+after the filter (set a negative offset for a recording that began later).
+
+## Packaging
+
+```powershell
+pwsh -File native/package.ps1
+```
+
+Produces `dist\obs-parakeet-captions.zip` containing
+`obs-plugins\64bit\obs-parakeet-captions.dll` and
+`data\obs-plugins\obs-parakeet-captions\locale\en-US.ini`, which extracts into
+the OBS installation root.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

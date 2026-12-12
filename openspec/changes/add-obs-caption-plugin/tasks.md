@@ -58,7 +58,7 @@
 - [x] 4.4 Pass the configured language into the transcription call (decoder left
   at the model default) and verify a monolingual model ignores the setting while
   a prompt model accepts it
-- [ ] 4.5 Write unit tests for error mapping (load failure, decode failure, NULL
+- [x] 4.5 Write unit tests for error mapping (load failure, decode failure, NULL
   return) and verify they pass with the fake-library double
 
 ## 5. Streaming pipeline
@@ -88,12 +88,12 @@
 - [x] 6.3 Add a `caption_text_source` setting (editable name, default
   `Parakeet Captions`) and verify captions go to a selected existing source and
   fall back with a logged warning when the name is missing
-- [ ] 6.4 Write the rolling caption set (committed lines + partial line) into the
+- [x] 6.4 Write the rolling caption set (committed lines + partial line) into the
   text source on every commit and verify the text source content matches the
   configured line and age limits
 - [x] 6.5 Clear the text source when the filter is disabled, and verify a
   user-selected source is never deleted when the filter is removed
-- [ ] 6.6 Apply the recording offset and verify caption timing matches a
+- [x] 6.6 Apply the recording offset and verify caption timing matches a
   recording that started after the filter
 - [x] 6.7 Log the resolved text source name at INFO on activation and verify the
   log shows the source captions are actually being written to
@@ -117,9 +117,9 @@
   memory or leak threads over a five-minute run
 - [ ] 8.3 Verify the plugin survives a missing GPU by reporting the CUDA
   failure path once and keeping audio intact
-- [ ] 8.4 Package the plugin (DLL + data) and verify a clean OBS install loads it
+- [x] 8.4 Package the plugin (DLL + data) and verify a clean OBS install loads it
   from `obs-plugins\64bit` and both objects are usable
-- [ ] 8.5 Update `README.md` with measured latency and a troubleshooting table,
+- [x] 8.5 Update `README.md` with measured latency and a troubleshooting table,
   and verify each row corresponds to an observed failure mode
 
 ## Workflow follow-up

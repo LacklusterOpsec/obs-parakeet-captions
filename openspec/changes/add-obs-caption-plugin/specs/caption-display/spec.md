@@ -93,12 +93,17 @@ place so the user can style it.
 - **WHEN** the user removes the filter
 - **THEN** no text source is deleted and OBS keeps running
 
-### Requirement: Captions align with the recording
+### Requirement: Captions can be exported with timestamps
 
-Caption timestamps SHALL be relative to the moment the filter started, with a
-configurable offset so captions line up with a recording that started later.
+The plugin SHALL optionally write an SRT file with one cue per committed line,
+using the model's word timestamps and a configurable offset.
+
+#### Scenario: Export enabled
+- **WHEN** an SRT path is configured
+- **THEN** every committed line is written as a numbered cue with start and end
+  times, and the file is rewritten whole so a reader never sees a partial cue
 
 #### Scenario: Recording started after the filter
 - **WHEN** the user sets an offset equal to the delay between filter start and
   recording start
-- **THEN** caption timing matches the recorded audio
+- **THEN** cue times match the recorded audio

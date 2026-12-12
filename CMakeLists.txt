@@ -35,8 +35,8 @@ if(ENABLE_QT)
 endif()
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
-                                           src/caption-worker.c src/parakeet-api.c src/audio-ring.c
-                                           src/audio-tap.c)
+                                           src/caption-worker.c src/parakeet-api.c src/srt-writer.c
+                                           src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
 enable_testing()
@@ -45,6 +45,13 @@ target_include_directories(parakeet-caption-audio-tests PRIVATE src)
 add_test(NAME audio-tap COMMAND parakeet-caption-audio-tests)
 add_custom_target(check-audio COMMAND parakeet-caption-audio-tests
                   DEPENDS parakeet-caption-audio-tests)
+
+add_executable(parakeet-caption-api-tests tests/parakeet-api-test.c src/parakeet-api.c)
+target_include_directories(parakeet-caption-api-tests PRIVATE src)
+target_link_libraries(parakeet-caption-api-tests PRIVATE OBS::libobs)
+add_test(NAME parakeet-api COMMAND parakeet-caption-api-tests)
+add_custom_target(check-api COMMAND parakeet-caption-api-tests
+                  DEPENDS parakeet-caption-api-tests)
 
 if(MSVC)
   # <stdatomic.h> is gated behind this switch in MSVC's C17 mode.

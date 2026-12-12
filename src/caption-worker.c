@@ -21,6 +21,7 @@
 
 #include "caption-text.h"
 #include "parakeet-api.h"
+#include "srt-writer.h"
 #include "parakeet-common.h"
 
 #define TARGET_RATE 16000
@@ -40,6 +41,9 @@ struct pc_worker {
 	char language[64];
 	char text_name[160];
 	char status[256];
+	char srt_path[512];
+	double srt_offset;
+	pc_srt *srt;
 
 	HANDLE thread;
 	volatile LONG stop;
@@ -51,6 +55,7 @@ struct pc_worker {
 	size_t seg_len;
 	size_t seg_cap;
 	int in_speech;
+	double seg_start_s;
 	int line_capacity;
 	int segment_max;
 	size_t silence;
@@ -145,6 +150,9 @@ static void transcribe_segment(pc_worker *w)
 			     sizeof(text), err, sizeof(err)) == 0) {
 		if (*text) {
 			w->transcribed++;
+			if (w->srt)
+				pc_srt_add(w->srt, w->seg_start_s,
+					   w->seg_start_s + (double)w->seg_len / TARGET_RATE, text);
 			push_line(w, text);
 			publish(w);
 			PC_LOG_INFO("worker: transcribed %.2fs -> %s", (double)w->seg_len / TARGET_RATE, text);
@@ -194,6 +202,7 @@ static void feed(pc_worker *w, const float *data, size_t n)
 			if (!w->in_speech) {
 				w->in_speech = 1;
 				w->silence = 0;
+				w->seg_start_s = (double)w->frames_out / TARGET_RATE;
 			}
 			append(w, data + off, take);
 		} else if (w->in_speech) {
@@ -381,6 +390,8 @@ static void streaming_commit(pc_worker *w)
 
 	push_line(w, line);
 	w->transcribed++;
+	if (w->srt && split > 0)
+		pc_srt_add(w->srt, w->words[0].start, w->words[split - 1].end, line);
 	PC_LOG_INFO("worker: committed -> %s", line);
 	memmove(&w->words[0], &w->words[split],
 		(size_t)(w->word_count - split) * sizeof(w->words[0]));
@@ -407,6 +418,8 @@ static void streaming_flush(pc_worker *w)
 		used += (size_t)n;
 	}
 	push_line(w, line);
+	if (w->srt && w->word_count > 0)
+		pc_srt_add(w->srt, w->words[0].start, w->words[w->word_count - 1].end, line);
 	w->word_count = 0;
 	w->have_boundary = 0;
 	w->partial[0] = '\0';
@@ -515,6 +528,16 @@ static DWORD WINAPI worker_main(LPVOID param)
 					w->have_boundary = 1;
 				}
 				streaming_commit(w);
+
+				/* Nonstop speech may never produce <EOU>; cut the line at the
+				 * configured maximum so captions (and SRT cues) keep moving. */
+				if (w->word_count > 0) {
+					double now = (double)w->frames_out / TARGET_RATE;
+					if (now - (double)w->words[0].start >=
+					    (double)w->segment_max / TARGET_RATE)
+						streaming_flush(w);
+				}
+
 				streaming_publish(w);
 			} else {
 				set_status(w, "%s", err);
@@ -542,7 +565,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
 			   const char *model_path, const char *language, const char *text_name,
-			   int lines, int max_segment_seconds)
+			   int lines, int max_segment_seconds, const char *srt_path, double srt_offset_s)
 {
 	pc_worker *w = calloc(1, sizeof(*w));
 
@@ -566,6 +589,15 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_p
 	snprintf(w->model, sizeof(w->model), "%s", model_path ? model_path : "");
 	snprintf(w->language, sizeof(w->language), "%s", language ? language : "");
 	snprintf(w->text_name, sizeof(w->text_name), "%s", text_name ? text_name : "");
+	snprintf(w->srt_path, sizeof(w->srt_path), "%s", srt_path ? srt_path : "");
+	w->srt_offset = srt_offset_s;
+	if (w->srt_path[0]) {
+		w->srt = pc_srt_open(w->srt_path, w->srt_offset);
+		if (w->srt)
+			PC_LOG_INFO("worker: writing subtitles to %s", w->srt_path);
+		else
+			PC_LOG_INFO("worker: could not open %s for writing", w->srt_path);
+	}
 	set_status(w, "starting");
 
 	w->thread = CreateThread(NULL, 0, worker_main, w, 0, NULL);
@@ -588,6 +620,7 @@ void pc_worker_stop(pc_worker *w)
 	}
 
 	pc_pk_close(w->pk);
+	pc_srt_close(w->srt);
 	if (w->resampler)
 		audio_resampler_destroy(w->resampler);
 	free(w->in_buf);
