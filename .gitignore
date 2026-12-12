@@ -1,0 +1,17 @@
+# obs-plugintemplate build output
+build_x64/
+build_x64_*/
+build/
+.deps/
+
+# MSVC / CMake artefacts
+.vs/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.idb
+
+# Local logs
+*.log
