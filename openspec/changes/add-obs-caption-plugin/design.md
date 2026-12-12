@@ -72,8 +72,12 @@ rejected for latency, process count, and model-switching limits.
 The cache-aware EOU model gives word-by-word output; that is the differentiator
 versus a segmented pipeline. The same code path must still work with a
 non-streaming model, so the worker chooses per model capability at load time.
-Segmentation uses the Silero VAD that ships with parakeet.cpp rather than a
-second ONNX runtime.
+
+The segmented fallback cuts on an energy gate (20 ms RMS, 400 ms of silence to
+end a segment, 12 s maximum). parakeet.cpp's Silero VAD was considered for this
+and is not used: the primary path (EOU streaming) needs no VAD at all, and the
+gate is dependency-free and good enough to prove the non-streaming path. Revisit
+if the fallback becomes the default for low-end machines.
 
 ### Threading model
 
@@ -117,6 +121,12 @@ active" when unset.
 - **GPU contention with the encoder** → default to the 110M model in docs,
   expose model choice, and report VRAM/load failures instead of retrying
   silently.
+- **DLL name collision with obs-localvocal** → both plugins need a `ggml.dll`.
+  Windows resolves imports by base name, so whichever build OBS loads first wins
+  and the other fails with `error 127`. The plugin detects this, names the
+  conflict in its properties pane, and the workaround is to disable/remove
+  obs-localvocal. A static/vendored parakeet build is the real fix; see Open
+  Questions.
 - **Model licensing** → do not bundle weights; NVIDIA's EOU model is under the
   NVIDIA Open Model License, so the user downloads it.
 - **Audio/video drift in captions** → timestamps come from the model's stream
@@ -134,6 +144,10 @@ active" when unset.
 
 ## Open Questions
 
-None blocking. Deferred to later changes: whether a single `Audio Monitor`
-style alias source is useful, and whether caption history should be exportable
-as SRT from the plugin.
+- **Coexistence with obs-localvocal.** Both need `ggml.dll`; Windows reuses the
+  already-loaded module by name, so they cannot run together while parakeet is
+  loaded dynamically. Deferred: decide whether v1 documents "remove localvocal"
+  or a follow-up change vendors parakeet.cpp into the plugin (no shared DLLs, at
+  the cost of a much larger binary).
+- Deferred to later changes: whether a single `Audio Monitor` style alias source
+  is useful, and whether caption history should be exportable as SRT.

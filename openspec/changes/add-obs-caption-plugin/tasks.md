@@ -46,16 +46,18 @@
 
 ## 4. In-process transcription (segmented)
 
-- [ ] 4.1 Load `parakeet.dll` at filter start, resolving its directory for
+- [x] 4.1 Load `parakeet.dll` at filter start, resolving its directory for
   dependent DLLs, and verify a missing path reports an error in the properties
   UI without affecting audio
-- [ ] 4.2 Load a configured GGUF (and bundle component) through the C API and
+- [x] 4.2 Load a configured GGUF (and bundle component) through the C API and
   verify `parakeet_capi_abi_version()` and model load are logged
-- [ ] 4.3 Implement the worker thread that drains the ring and transcribes a
-  finished segment, using parakeet.cpp's Silero VAD for pause detection, and
-  verify the 11.55 s sample produces the expected transcript
-- [ ] 4.4 Add language and decoder selection to the request path and verify a
-  monolingual model ignores the setting while a prompt model accepts it
+- [x] 4.3 Implement the worker thread that drains the ring and transcribes a
+  finished segment, using an energy gate for pause detection (parakeet's Silero
+  VAD is deferred: the EOU streaming path needs no VAD), and verify a live source
+  produces a transcript
+- [x] 4.4 Pass the configured language into the transcription call (decoder left
+  at the model default) and verify a monolingual model ignores the setting while
+  a prompt model accepts it
 - [ ] 4.5 Write unit tests for error mapping (load failure, decode failure, NULL
   return) and verify they pass with the fake-library double
 

@@ -12,6 +12,7 @@
 
 #include "parakeet-common.h"
 #include "caption-text.h"
+#include "caption-worker.h"
 #include "audio-ring.h"
 #include "audio-tap.h"
 
@@ -30,6 +31,11 @@ struct caption_filter {
 	uint64_t frames_seen; /* audio frames seen */
 	pc_ring *ring;        /* audio handoff to the transcription worker */
 	float *scratch;       /* preallocated downmix buffer (audio thread) */
+	pc_worker *worker;    /* null until activate */
+	char model_path[512];
+	char library_path[512];
+	char language[64];
+	int sample_rate;      /* OBS mix rate, what the ring holds */
 };
 
 static const char *filter_get_name(void *unused)
@@ -38,9 +44,43 @@ static const char *filter_get_name(void *unused)
 	return obs_module_text("FilterName");
 }
 
+static void filter_resolve_text(struct caption_filter *f);
+
 static void filter_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, "caption_text_source", DEFAULT_TEXT_SOURCE);
+	obs_data_set_default_string(settings, "model_path", "");
+	obs_data_set_default_string(settings, "library_path", "");
+	obs_data_set_default_string(settings, "language", "en");
+}
+
+static void filter_stop_worker(struct caption_filter *f)
+{
+	if (f->worker) {
+		pc_worker_stop(f->worker);
+		f->worker = NULL;
+	}
+}
+
+static void filter_start_worker(struct caption_filter *f)
+{
+	const char *text_name;
+
+	if (!f->model_path[0] || !f->library_path[0]) {
+		PC_LOG_INFO("filter id=%s: model or library not set; captions stay off", f->id);
+		return;
+	}
+
+	if (!f->text_source)
+		filter_resolve_text(f);
+
+	text_name = f->text_source ? obs_source_get_name(f->text_source) : f->text_name;
+	f->worker = pc_worker_start(f->ring, f->sample_rate, f->library_path, f->model_path,
+				    f->language, text_name);
+	if (!f->worker)
+		PC_LOG_INFO("filter id=%s: could not start the transcription worker", f->id);
+	else
+		PC_LOG_INFO("filter id=%s: worker started (%s)", f->id, f->model_path);
 }
 
 /* Grab (or create) the text source. Called on activation and after a settings
@@ -79,6 +119,13 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	stored = obs_data_get_string(settings, "caption_text_source");
 	snprintf(f->text_name, sizeof(f->text_name), "%s",
 		 (stored && *stored) ? stored : DEFAULT_TEXT_SOURCE);
+
+	stored = obs_data_get_string(settings, "model_path");
+	snprintf(f->model_path, sizeof(f->model_path), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "library_path");
+	snprintf(f->library_path, sizeof(f->library_path), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "language");
+	snprintf(f->language, sizeof(f->language), "%s", (stored && *stored) ? stored : "en");
 
 	/* For a filter, `source` is the filter's own source object: its name is
 	 * "Parakeet Captions", not the source the filter is attached to. */
@@ -124,6 +171,7 @@ static void filter_destroy(void *data)
 		    (unsigned long long)f->frames_seen);
 
 	filter_clear_text(f);
+	filter_stop_worker(f);
 	pc_ring_destroy(f->ring);
 	bfree(f->scratch);
 	bfree(f->source_name);
@@ -137,13 +185,33 @@ static void filter_activate(void *data)
 		return;
 
 	f->active = true;
+
+	/* The parent is not set yet during create(), so resolve it here. */
+	{
+		obs_source_t *parent = obs_filter_get_parent(f->source);
+		const char *name = parent ? obs_source_get_name(parent) : NULL;
+		if (name && *name && (!f->source_name || strcmp(f->source_name, name) != 0)) {
+			bfree(f->source_name);
+			f->source_name = bstrdup(name);
+			PC_LOG_INFO("filter id=%s attached to source '%s'", f->id, f->source_name);
+		}
+	}
+
 	filter_resolve_text(f);
 
+	{
+		const struct audio_output_info *info = audio_output_get_info(obs_get_audio());
+		f->sample_rate = info ? (int)info->samples_per_sec : 48000;
+		PC_LOG_INFO("filter id=%s: OBS mix %d Hz, format %d", f->id, f->sample_rate,
+			    info ? (int)info->format : -1);
+	}
+
 	/* Proves the text plumbing without inventing captions: replaced as soon as
-	 * the first real line commits (tasks group 5). */
+	 * the first real line commits. */
 	if (f->text_source)
 		pc_text_set(f->text_source, obs_module_text("Listening"));
 
+	filter_start_worker(f);
 	PC_LOG_INFO("filter id=%s activated (captions -> %s)", f->id, f->text_name);
 }
 
@@ -154,6 +222,7 @@ static void filter_deactivate(void *data)
 		return;
 
 	f->active = false;
+	filter_stop_worker(f);
 	filter_clear_text(f);
 	PC_LOG_INFO("filter id=%s deactivated", f->id);
 }
@@ -168,6 +237,7 @@ static void filter_update(void *data, obs_data_t *settings)
 {
 	struct caption_filter *f = data;
 	const char *name;
+	bool restart;
 
 	if (!f)
 		return;
@@ -179,8 +249,24 @@ static void filter_update(void *data, obs_data_t *settings)
 		PC_LOG_INFO("filter id=%s text source changed to '%s'", f->id, f->text_name);
 	}
 
-	if (f->active)
+	name = obs_data_get_string(settings, "model_path");
+	restart = strcmp(f->model_path, name ? name : "") != 0;
+	snprintf(f->model_path, sizeof(f->model_path), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "library_path");
+	restart = restart || strcmp(f->library_path, name ? name : "") != 0;
+	snprintf(f->library_path, sizeof(f->library_path), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "language");
+	restart = restart || strcmp(f->language, name ? name : "") != 0;
+	snprintf(f->language, sizeof(f->language), "%s", (name && *name) ? name : "en");
+
+	if (f->active) {
+		filter_stop_worker(f);
 		filter_resolve_text(f);
+		filter_start_worker(f);
+		PC_LOG_INFO("filter id=%s settings applied%s", f->id, restart ? " (worker restarted)" : "");
+	}
 }
 
 static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *audio)
@@ -262,13 +348,21 @@ static obs_properties_t *filter_get_properties(void *data)
 	obs_property_list_add_string(source_list, obs_module_text("AutoCreateText"), "");
 	obs_enum_sources(enum_text_sources, source_list);
 
+	obs_properties_add_path(props, "model_path", obs_module_text("ModelPath"), OBS_PATH_FILE,
+				obs_module_text("ModelFilter"), NULL);
+	obs_properties_add_path(props, "library_path", obs_module_text("LibraryPath"), OBS_PATH_FILE,
+				obs_module_text("LibraryFilter"), NULL);
+	obs_properties_add_text(props, "language", obs_module_text("Language"), OBS_TEXT_DEFAULT);
+
 	if (f) {
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),
 			 (f->source_name && *f->source_name) ? f->source_name : "?");
 		obs_properties_add_text(props, "attached_source", buf, OBS_TEXT_INFO);
 	}
 
-	obs_properties_add_text(props, "status", obs_module_text("StatusPending"),
+	obs_properties_add_text(props, "status",
+				(f && f->worker) ? pc_worker_status(f->worker)
+						 : obs_module_text("StatusIdle"),
 				OBS_TEXT_INFO);
 	return props;
 }

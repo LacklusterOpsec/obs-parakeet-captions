@@ -76,6 +76,14 @@ dumpbin /exports build_x64\RelWithDebInfo\obs-parakeet-captions.dll | Select-Str
 OBS writes `obs-parakeet-captions loaded` to its log at startup once the plugin
 is installed.
 
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `could not load '<path>' (error 127)`, captions never start | Another plugin already has `ggml.dll` loaded — `obs-localvocal` ships its own. Windows resolves DLL imports by base name, so the two builds cannot coexist. | Disable or remove `obs-localvocal` (`obs-localvocal.dll` + `whisper.dll`), or build parakeet statically into this plugin. |
+| Model loads but no captions | The source is silent, or speech never pauses (segments are cut at 12 s), or the text source is not in the scene. | Check the source's audio meter; look for `worker: in=… rms=…` in the log. |
+| Captions appear in the wrong place | The plugin-created text source keeps its default bottom-centre transform. | Move/scale the `Parakeet Captions` source; or select your own text source in the filter properties. |
+
 ## OpenSpec
 
 Planning and progress live in `openspec/`:

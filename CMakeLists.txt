@@ -35,7 +35,8 @@ if(ENABLE_QT)
 endif()
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
-                                           src/audio-ring.c src/audio-tap.c)
+                                           src/caption-worker.c src/parakeet-api.c src/audio-ring.c
+                                           src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
 enable_testing()
