@@ -34,33 +34,33 @@
 
 ## 4. Speaker labels
 
-- [ ] 4.1 Add `diar_path`, `labels_enabled` and `diar_latency` properties and
+- [x] 4.1 Add `diar_path`, `labels_enabled` and `diar_latency` properties and
   verify they persist and are reported in the status
-- [ ] 4.2 Attribute segmented captions with `transcribe_and_diarize_json` and
+- [x] 4.2 Attribute segmented captions with `transcribe_and_diarize_json` and
   verify two-speaker audio yields distinct labels
-- [ ] 4.3 Attribute streaming captions with `sas_stream_*` (replacing the EOU
+- [x] 4.3 Attribute streaming captions with `sas_stream_*` (replacing the EOU
   stream when labels are on) and verify labelled words arrive while speaking
-- [ ] 4.4 Map model indices to `Speaker N` per instance and verify stability when
+- [x] 4.4 Map model indices to `Speaker N` per instance and verify stability when
   a speaker returns after another has talked
-- [ ] 4.5 Group consecutive same-speaker utterances (gap < 1.5 s) and verify the
+- [x] 4.5 Group consecutive same-speaker utterances (gap < 1.5 s) and verify the
   label is not repeated for one continuous turn
-- [ ] 4.6 Suppress labels when there is no diarization model or a single speaker,
+- [x] 4.6 Suppress labels when there is no diarization model or a single speaker,
   and verify captions still appear with the reason in the status
 
 ## 5. Presentation and export
 
-- [ ] 5.1 Prefix caption lines with the label and verify the text source shows
+- [x] 5.1 Prefix caption lines with the label and verify the text source shows
   `Speaker N: …` with the configured line limits
-- [ ] 5.2 Include the label in SRT cues when labels are enabled and verify the
+- [x] 5.2 Include the label in SRT cues when labels are enabled and verify the
   cue text matches the on-screen line
 
 ## 6. Verification and docs
 
-- [ ] 6.1 Verify a two-speaker clip end to end (audio in, labelled lines out, SRT
+- [x] 6.1 Verify a two-speaker clip end to end (audio in, labelled lines out, SRT
   written) and record the observed latency in the README
 - [ ] 6.2 Verify VAD-only mode (labels off) on a quiet speaker and confirm it
   produces lines the energy gate previously missed
-- [ ] 6.3 Update the README with model requirements, properties and the label
+- [x] 6.3 Update the README with model requirements, properties and the label
   format, and verify every documented command runs as written
 - [ ] 6.4 Run the 10-minute soak with VAD + labels enabled and verify memory and
   handles stay flat

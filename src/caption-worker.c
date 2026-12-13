@@ -23,6 +23,7 @@
 #include "parakeet-api.h"
 #include "attrib-parse.h"
 #include "rolling-audio.h"
+#include "speaker-map.h"
 #include "srt-writer.h"
 #include "parakeet-common.h"
 
@@ -30,6 +31,7 @@
 #define READ_CHUNK 4096
 #define SEGMENT_MAX (TARGET_RATE * 30)
 #define VAD_WINDOW_SECONDS 30
+#define DIA_CONTEXT_SECONDS 15  /* diarization needs more than one caption line */
 #define MIN_SPEECH_SAMPLES (TARGET_RATE / 5)   /* 200 ms */
 #define END_SILENCE_SAMPLES (TARGET_RATE * 2 / 5) /* 400 ms */
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
@@ -86,14 +88,16 @@ struct pc_worker {
 	int labels_enabled;
 	int diar_latency;
 	pc_pk_diar *diar;
+	pc_roll diar_ring;  /* recent audio for segmented diarization context */
+	float *diar_buf;    /* slice of diar_ring handed to the model */
 	pc_pk_sas *sas;
 	int sas_mode;
 	int speakers_seen;
-	int label_for[16];
-	int label_count;
+	pc_speaker_map labels;
 	char last_label[32];
 	double last_label_start;
 	double last_label_end;
+	double covered_until; /* diarized audio already captioned, in seconds */
 
 	/* streaming (cache-aware EOU) state */
 	pc_pk_stream *stream;
@@ -169,17 +173,11 @@ static void publish(pc_worker *w)
  * instance; numbering follows first appearance, with no cross-session claim. */
 static void speaker_label(pc_worker *w, int index, char *out, size_t len)
 {
-	size_t slots = sizeof(w->label_for) / sizeof(w->label_for[0]);
+	int label = pc_speaker_map_label(&w->labels, index);
 
 	out[0] = '\0';
-	if (index < 0 || (size_t)index >= slots)
-		return;
-	if (w->label_for[index] == 0) {
-		if ((size_t)w->label_count >= slots)
-			return;
-		w->label_for[index] = ++w->label_count;
-	}
-	snprintf(out, len, "Speaker %d", w->label_for[index]);
+	if (label > 0)
+		snprintf(out, len, "Speaker %d", label);
 }
 
 /* One attributed utterance: prefixed with its label when labels are active,
@@ -189,17 +187,32 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 {
 	char label[32];
 	char line[LINE_LEN];
-	int labelled = w->labels_enabled && w->diar && w->speakers_seen > 1 && speaker >= 0;
 
 	if (!text || !*text)
 		return;
 
 	label[0] = '\0';
-	if (labelled)
-		speaker_label(w, speaker, label, sizeof(label));
+	if (w->labels_enabled && w->diar && speaker >= 0) {
+		int before = w->speakers_seen;
 
-	if (label[0] && strcmp(label, w->last_label) == 0 && w->line_count > 0 &&
-	    start - w->last_label_end < 1.5) {
+		/* Resolve the label even for the first speaker: the map is what tells
+		 * us a second voice exists, since the attributed stream reports
+		 * indices per utterance rather than a speaker count. */
+		speaker_label(w, speaker, label, sizeof(label));
+		if (w->labels.count > w->speakers_seen)
+			w->speakers_seen = w->labels.count;
+		if (w->speakers_seen < 2) {
+			label[0] = '\0';
+			set_status(w, "labels off: single speaker");
+			if (before == 0)
+				PC_LOG_INFO("worker: labels off: single speaker");
+		} else if (before < 2) {
+			PC_LOG_INFO("worker: speaker labels active (%d speakers)", w->speakers_seen);
+		}
+	}
+
+	if (label[0] && w->line_count > 0 &&
+	    pc_turn_continues(w->last_label, label, start - w->last_label_end)) {
 		size_t used = strlen(w->lines[w->line_count - 1]);
 
 		if (used + strlen(text) + 2 < LINE_LEN) {
@@ -267,26 +280,65 @@ static void transcribe_segment(pc_worker *w)
 		int speakers = 0;
 		int n;
 
-		if (pc_pk_transcribe_diarized_json(w->pk, w->diar, w->segment, w->seg_len,
-						   TARGET_RATE, json, sizeof(json), err,
-						   sizeof(err)) == 0) {
-			n = pc_utt_parse(json, utts, 16, &speakers);
-			if (n > 0) {
-				int i;
+		/* Diarizing a single short segment makes every voice index 0, so give
+		 * the model the recent context and emit only what overlaps this
+		 * segment. Indices then stay stable across a conversation. */
+		if (w->diar_ring.data) {
+			uint64_t end = (uint64_t)llround((w->seg_start_s +
+							  (double)w->seg_len / TARGET_RATE) *
+							 TARGET_RATE);
+			uint64_t want = (uint64_t)DIA_CONTEXT_SECONDS * TARGET_RATE;
+			uint64_t begin = end > want ? end - want : 0;
+			size_t frames = w->diar_buf ? pc_roll_slice(&w->diar_ring, begin, end,
+								    w->diar_buf,
+								    (size_t)DIA_CONTEXT_SECONDS *
+									    TARGET_RATE)
+						    : 0;
+			double window_start = (double)begin / TARGET_RATE;
 
-				if (speakers > w->speakers_seen)
-					w->speakers_seen = speakers;
-				for (i = 0; i < n; ++i)
-					emit_utterance(w, utts[i].text, utts[i].speaker,
-						       w->seg_start_s + utts[i].start,
-						       w->seg_start_s + utts[i].end);
-				w->transcribed++;
-				set_status(w, "labels (%d speaker%s, abi %d)", w->speakers_seen,
-					   w->speakers_seen == 1 ? "" : "s", pc_pk_abi(w->pk));
-				return;
+			if (frames > 0) {
+				if (pc_pk_transcribe_diarized_json(w->pk, w->diar, w->diar_buf,
+								   frames, TARGET_RATE, json,
+								   sizeof(json), err,
+								   sizeof(err)) == 0) {
+					n = pc_utt_parse(json, utts, 16, &speakers);
+					if (n > 0) {
+						int i, emitted = 0;
+
+						(void)speakers;
+						for (i = 0; i < n; ++i) {
+							double start = window_start + utts[i].start;
+							double stop = window_start + utts[i].end;
+
+							/* The window overlaps previous audio; only emit
+							 * utterances that begin after what we have already
+							 * captioned, or the context duplicates every line. */
+							if (start < w->covered_until - 0.05)
+								continue;
+							emit_utterance(w, utts[i].text,
+								       utts[i].speaker, start, stop);
+							if (stop > w->covered_until)
+								w->covered_until = stop;
+							emitted++;
+						}
+						/* The call succeeded, so this segment is
+						 * authoritative: emit what is new and do not fall
+						 * back to an unlabelled plain transcription. */
+						if (emitted > 0) {
+							w->transcribed++;
+							set_status(w, "labels (%d speaker%s, abi %d)",
+								   w->speakers_seen,
+								   w->speakers_seen == 1 ? "" : "s",
+								   pc_pk_abi(w->pk));
+						}
+						w->seg_len = 0;
+						return;
+					}
+				} else {
+					PC_LOG_INFO("worker: diarized transcription failed: %s",
+						    err);
+				}
 			}
-		} else {
-			PC_LOG_INFO("worker: diarized transcription failed: %s", err);
 		}
 	}
 
@@ -713,12 +765,26 @@ static DWORD WINAPI worker_main(LPVOID param)
 	set_status(w, "model loaded (abi %d)", pc_pk_abi(w->pk));
 	PC_LOG_INFO("worker: model loaded (abi %d, %s)", pc_pk_abi(w->pk), w->model);
 
+	w->stream = pc_pk_stream_open(w->pk, w->language);
+	w->streaming = w->stream != NULL;
+	if (w->streaming) {
+		set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
+		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
+	} else {
+		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
+	}
+
 	diar_open(w);
 
-	/* Labels need attribution to advance with the words, so the attributed
-	 * stream replaces the EOU stream rather than running beside it. */
-	if (w->labels_enabled && w->diar) {
+	/* A streaming model gets attribution from the SAS stream, which replaces
+	 * the EOU session because labels must advance with the words. A segmented
+	 * model keeps its own segmentation and attributes each finished segment. */
+	if (w->labels_enabled && w->diar && w->streaming) {
 		char err[256] = {0};
+
+		pc_pk_stream_close(w->stream);
+		w->stream = NULL;
+		w->streaming = 0;
 
 		w->sas = pc_pk_sas_open(w->pk, w->diar, w->diar_latency, err, sizeof(err));
 		if (w->sas) {
@@ -727,20 +793,12 @@ static DWORD WINAPI worker_main(LPVOID param)
 			PC_LOG_INFO("worker: speaker-attributed streaming opened (latency %d)",
 				    w->diar_latency);
 		} else {
-			PC_LOG_INFO("worker: speaker-attributed streaming failed: %s; "
-				    "falling back to segmented labels", err);
-			set_status(w, "labels: %s", err[0] ? err : "streaming attribution failed");
-		}
-	}
-
-	if (!w->sas_mode) {
-		w->stream = pc_pk_stream_open(w->pk, w->language);
-		w->streaming = w->stream != NULL;
-		if (w->streaming) {
-			set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
-			PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
-		} else {
-			PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
+			PC_LOG_INFO("worker: attributed streaming failed (%s); "
+				    "using the EOU stream without labels", err);
+			w->labels_enabled = 0;
+			w->stream = pc_pk_stream_open(w->pk, w->language);
+			w->streaming = w->stream != NULL;
+			set_status(w, "labels off: %s", err[0] ? err : "attribution failed");
 		}
 	}
 
@@ -759,6 +817,11 @@ static DWORD WINAPI worker_main(LPVOID param)
 	if (!w->resampler) {
 		set_status(w, "could not create the 16 kHz resampler");
 		return 0;
+	}
+
+	if (w->labels_enabled && w->diar) {
+		pc_roll_init(&w->diar_ring, (size_t)DIA_CONTEXT_SECONDS * TARGET_RATE);
+		w->diar_buf = malloc((size_t)DIA_CONTEXT_SECONDS * TARGET_RATE * sizeof(float));
 	}
 
 	max_out = (READ_CHUNK * TARGET_RATE) / (w->source_rate > 0 ? w->source_rate : 48000) + 64;
@@ -826,8 +889,10 @@ static DWORD WINAPI worker_main(LPVOID param)
 				int n = pc_utt_parse(w->json, utts, 16, &speakers);
 				int i;
 
-				if (speakers > w->speakers_seen)
-					w->speakers_seen = speakers;
+				/* The document's "speakers" field is the model's capacity,
+				 * not the number of voices observed, so the label gate uses
+				 * the distinct indices actually seen. */
+				(void)speakers;
 				for (i = 0; i < n; ++i)
 					emit_utterance(w, utts[i].text, utts[i].speaker,
 						       utts[i].start, utts[i].end);
@@ -869,6 +934,8 @@ static DWORD WINAPI worker_main(LPVOID param)
 				set_status(w, "%s", err);
 			}
 		} else {
+			if (w->diar_ring.data)
+				pc_roll_append(&w->diar_ring, (const float *)planes[0], out_frames);
 			if (w->vad)
 				vad_process(w, (const float *)planes[0], out_frames);
 			else
@@ -887,8 +954,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 			int n = pc_utt_parse(w->json, utts, 16, &speakers);
 			int i;
 
-			if (speakers > w->speakers_seen)
-				w->speakers_seen = speakers;
+			(void)speakers;
 			for (i = 0; i < n; ++i)
 				emit_utterance(w, utts[i].text, utts[i].speaker, utts[i].start,
 					       utts[i].end);
@@ -923,6 +989,9 @@ static DWORD WINAPI worker_main(LPVOID param)
 		pc_pk_diar_close(w->diar);
 		w->diar = NULL;
 	}
+	pc_roll_free(&w->diar_ring);
+	free(w->diar_buf);
+	w->diar_buf = NULL;
 
 	return 0;
 }
@@ -1000,6 +1069,7 @@ void pc_worker_stop(pc_worker *w)
 		audio_resampler_destroy(w->resampler);
 	free(w->in_buf);
 	free(w->segment);
+	free(w->diar_buf);
 	free(w);
 }
 

@@ -37,7 +37,7 @@ endif()
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
                                            src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c src/model-catalog.c
                                            src/model-store.c src/model-download.c src/sha256.c
-                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c
+                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c src/speaker-map.c
                                            src/srt-writer.c src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
@@ -59,14 +59,18 @@ add_executable(parakeet-caption-attrib-parse-tests
 add_executable(parakeet-caption-rolling-tests
                tests/rolling-audio-test.c src/rolling-audio.c)
 target_include_directories(parakeet-caption-rolling-tests PRIVATE src)
+add_executable(parakeet-caption-speaker-tests
+               tests/speaker-map-test.c src/speaker-map.c)
+target_include_directories(parakeet-caption-speaker-tests PRIVATE src)
 target_include_directories(parakeet-caption-attrib-parse-tests PRIVATE src)
 
 add_custom_target(check-api
                   COMMAND parakeet-caption-api-tests
                   COMMAND parakeet-caption-attrib-parse-tests
                   COMMAND parakeet-caption-rolling-tests
+                  COMMAND parakeet-caption-speaker-tests
                   DEPENDS parakeet-caption-api-tests parakeet-caption-attrib-parse-tests
-                          parakeet-caption-rolling-tests)
+                          parakeet-caption-rolling-tests parakeet-caption-speaker-tests)
 
 add_executable(parakeet-caption-attrib-tests
                tests/parakeet-attrib-test.c src/parakeet-api.c src/parakeet-attrib.c)

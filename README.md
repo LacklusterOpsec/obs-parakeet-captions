@@ -10,7 +10,7 @@ CLI/non-OBS tool.
 > downloads models from inside OBS. The runtime is bundled, so it coexists with
 > other plugins that ship `ggml.dll`.
 
-## What it will be
+## What it is
 
 - **`Parakeet Captions`** — an audio filter for any OBS source. Pass-through:
   it never changes what the stream or recording hears.
@@ -31,6 +31,8 @@ CLI/non-OBS tool.
 | CUDA Toolkit 13.5 | **build only**; the released package ships the CUDA runtime DLLs |
 | NVIDIA driver | only for the CUDA backend; a driver from the 13.x line is required at runtime |
 | A GGUF model | download it in the filter properties, or point **Model** at a local file |
+| Optional: VAD model | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
+| Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker labels |
 
 The released package needs **no** CUDA toolkit, no Visual Studio, no Python and
 no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
@@ -131,7 +133,7 @@ Development checks (no OBS needed):
 | Command | Checks |
 | --- | --- |
 | `cmake --build --preset windows-x64 --target check-audio` | ring buffer, downmix, NULL planes |
-| `cmake --build --preset windows-x64 --target check-api` | loader error paths |
+| `cmake --build --preset windows-x64 --target check-api` | loader error paths, VAD/utterance JSON parsers, rolling buffer, speaker map |
 | `cmake --build --preset windows-x64 --target check-sha256` | SHA-256 known-answer vectors |
 | `cmake --build --preset windows-x64 --target check-model-store` | licence map, model directory, present/partial/mismatch states |
 | `cmake --build --preset windows-x64 --target check-catalog` | Hugging Face tree fetch and parse (needs network) |
@@ -179,7 +181,43 @@ and then set **Model** to that file. `native/check-download.ps1` exercises the
 in-app downloader against the real repository (full transfer, resume, cancel,
 and corruption quarantine).
 
+## Speech detection (VAD)
 
+Segmented models cut captions on an RMS gate by default. Set **VAD model** to a
+VAD GGUF (or leave it empty to use the ASR bundle's `vad` component) and the
+plugin segments on the model instead:
+
+- Events are reported late, so the worker keeps a **30 s rolling buffer** at
+  16 kHz and slices each `start…end` region by its timestamps — a start that
+  arrives after the audio still includes it.
+- Regions shorter than **200 ms** are dropped (logged as `VAD dropped a NNN ms
+  region`), and a turn that never pauses is cut at **Max line length**.
+- With no VAD model, or if the model fails to load or feed, the plugin logs the
+  reason and keeps the energy gate. Captions never stop because of VAD.
+
+## Speaker labels
+
+Enable **Speaker labels** and set **Diarization model** (or use the bundle's
+`diar` component). Captions are prefixed `Speaker N: …`, where N is assigned by
+first appearance and stays stable for the filter instance.
+
+- **Streaming models** use `sas_stream_*` with **Speaker label latency**
+  (`very low` = 0.64 s by default, `ultra low` = 0.32 s). Attribution advances
+  with the words, so labels appear while the person is still speaking.
+- **Segmented models** attribute each finished segment with
+  `transcribe_and_diarize_json`. The call gets a **15 s context window** so it
+  sees more than one caption line; only the new part is emitted. This is
+  best-effort: the model assigns indices per call, so a voice can change number
+  between windows. Prefer a streaming model for conversations.
+- Consecutive utterances from the same speaker with a gap under **1.5 s** extend
+  the previous line instead of repeating the label.
+- Labels stay off until a **second distinct voice** is observed, so a monologue
+  is never prefixed; the status says `labels off: single speaker`.
+
+Labels travel with the caption line, so SRT cues carry the same `Speaker N:`
+prefix as the on-screen text.
+
+## Subtitles (.srt)
 
 Set **Subtitles (.srt)** in the filter properties to a file path and the plugin
 writes one cue per committed line, using the model's word timestamps. The file

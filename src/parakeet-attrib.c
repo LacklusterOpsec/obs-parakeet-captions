@@ -181,10 +181,17 @@ pc_pk_vad *pc_pk_vad_open(const char *library_path, const char *model_path,
 	v->feed = (vad_feed_fn)GetProcAddress(lib, "parakeet_capi_vad_stream_feed_json");
 	v->stream_free = (vad_free_fn)GetProcAddress(lib, "parakeet_capi_vad_stream_free");
 
-	if (component && *component && load_component)
+	if (component && *component && load_component) {
 		v->ctx = load_component(model_path, component);
-	else
+	} else if (load_component) {
+		/* An explicit path may point at a bundle; prefer its vad component
+		 * and fall back to loading the file directly (standalone VAD model). */
+		v->ctx = load_component(model_path, "vad");
+		if (!v->ctx)
+			v->ctx = load(model_path);
+	} else {
 		v->ctx = load(model_path);
+	}
 
 	if (!v->ctx) {
 		const char *reason = load_error ? load_error() : NULL;
@@ -288,10 +295,17 @@ pc_pk_diar *pc_pk_diar_open(const char *library_path, const char *model_path,
 	d->free_string = (free_string_fn)GetProcAddress(lib, "parakeet_capi_free_string");
 	d->last_error = (last_error_fn)GetProcAddress(lib, "parakeet_capi_last_error");
 
-	if (component && *component && load_component)
+	if (component && *component && load_component) {
 		d->ctx = load_component(model_path, component);
-	else
+	} else if (load_component) {
+		/* Same for diarization: a bundle path should select its diar
+		 * component, while a standalone diarization file loads directly. */
+		d->ctx = load_component(model_path, "diar");
+		if (!d->ctx)
+			d->ctx = load(model_path);
+	} else {
 		d->ctx = load(model_path);
+	}
 
 	if (!d->ctx) {
 		const char *reason = load_error ? load_error() : NULL;
