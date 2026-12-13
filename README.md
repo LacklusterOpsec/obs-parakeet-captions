@@ -5,9 +5,10 @@ Native OBS plugin for live captions transcribed locally by
 [`parakeet-caption-bridge`](../parakeet-caption-bridge), which stays as the
 CLI/non-OBS tool.
 
-> **Status: scaffold only.** The plugin currently registers the audio filter,
-> which passes audio through and drives a text source. Transcription is
-> specified in `openspec/changes/add-obs-caption-plugin` and not implemented yet.
+> **Status: working.** The filter transcribes in-process with
+> `parakeet.dll` (ABI 11), writes word-by-word captions to a text source, and
+> downloads models from inside OBS. The runtime is bundled, so it coexists with
+> other plugins that ship `ggml.dll`.
 
 ## What it will be
 
@@ -25,10 +26,15 @@ CLI/non-OBS tool.
 | --- | --- |
 | Windows 10/11 x64 | verified on Windows 11 |
 | OBS Studio 33.0.3 | pinned; a different major needs a rebuild |
-| Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 |
-| CMake 3.28+ | the VS-bundled CMake works |
-| CUDA Toolkit 13.5 | **build only** — required to compile the vendored parakeet runtime |
-| `parakeet.dll` + a GGUF model | runtime inputs; the DLL is bundled, the model is downloaded or supplied |
+| Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 — **build only** |
+| CMake 3.28+ | the VS-bundled CMake works — **build only** |
+| CUDA Toolkit 13.5 | **build only**; the released package ships the CUDA runtime DLLs |
+| NVIDIA driver | only for the CUDA backend; a driver from the 13.x line is required at runtime |
+| A GGUF model | download it in the filter properties, or point **Model** at a local file |
+
+The released package needs **no** CUDA toolkit, no Visual Studio, no Python and
+no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
+CUDA/OpenMP redistributables.
 
 Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
 Qt is not a dependency (`ENABLE_QT=OFF`).
@@ -100,8 +106,12 @@ elevation). OBS resolves a module's data through
 ```powershell
 $obs = "C:\Program Files\obs-studio"
 gsudo cmd /c "copy /Y build_x64\RelWithDebInfo\obs-parakeet-captions.dll ""$obs\obs-plugins\64bit\"""
-gsudo cmd /c "xcopy /E /I /Y build_x64\rundir\RelWithDebInfo\obs-parakeet-captions\locale ""$obs\data\obs-plugins\obs-parakeet-captions\locale\"""
+gsudo cmd /c "xcopy /E /I /Y build_x64\rundir\RelWithDebInfo\obs-parakeet-captions ""$obs\data\obs-plugins\obs-parakeet-captions\"""
 ```
+
+The second command copies `locale\` **and** `bin\` (the runtime). Copying only
+the DLL leaves the plugin without `parakeet.dll` and captions will not start;
+the log names the missing path.
 
 `build_x64\rundir\RelWithDebInfo` mirrors the tree the template expects, so it
 can also be copied over an OBS checkout wholesale for development.
@@ -122,9 +132,54 @@ Development checks (no OBS needed):
 | --- | --- |
 | `cmake --build --preset windows-x64 --target check-audio` | ring buffer, downmix, NULL planes |
 | `cmake --build --preset windows-x64 --target check-api` | loader error paths |
+| `cmake --build --preset windows-x64 --target check-sha256` | SHA-256 known-answer vectors |
+| `cmake --build --preset windows-x64 --target check-model-store` | licence map, model directory, present/partial/mismatch states |
+| `cmake --build --preset windows-x64 --target check-catalog` | Hugging Face tree fetch and parse (needs network) |
+| `pwsh -File native/check-download.ps1` | full download, resume, cancel+resume, corruption quarantine (needs network) |
 | `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
 
-## Subtitles (.srt)
+## Models
+
+The filter's properties list every model published in
+[`mudler/parakeet-cpp-gguf`](https://huggingface.co/mudler/parakeet-cpp-gguf)
+with its size, licence and whether a copy is already present. Nothing is
+downloaded until you pick a model and press **Download selected model**, which
+transfers with resume, shows progress, and verifies the SHA-256 published by
+Hugging Face. A mismatch is quarantined as `.bad`, never loaded.
+
+Files land in `%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\models\`
+(the path is shown in the properties). **Use selected model** points the filter
+at the verified file. Downloaded models stay out of the package.
+
+The plugin only ever *adds* files there: it never deletes a `.gguf`, and it
+refuses to overwrite an existing one — if a different file already has that
+name, the download stops and says so. If you keep your models elsewhere, that
+folder may be a directory junction (for example
+`mklink /J …\models K:\models`); note that recursive deletes follow junctions, so
+remove the link itself (`rmdir` without `/s`) rather than the contents.
+
+| Family | Licence |
+| --- | --- |
+| `tdt-*`, `ctc-*`, `rnnt-*`, `tdt_ctc-*` | CC-BY-4.0 (NVIDIA) |
+| `realtime_eou_*` | NVIDIA Open Model License |
+| `nemotron-*` | OpenMDW-1.1 (NVIDIA) |
+| `ultra-*`, `redux-*` | CC-BY-4.0 — credit Moondream and NVIDIA |
+| `phonon-*` | CC-BY-4.0 — credit Fermion Research and NVIDIA |
+| `silero-vad-*` | MIT (Silero Team) |
+| `parakeet-bundle-*` | one licence per component; see the repository |
+
+Prefer the command line? The same files work with the Hugging Face CLI:
+
+```powershell
+hf download mudler/parakeet-cpp-gguf realtime_eou_120m-v1-q8_0.gguf `
+  --local-dir "$env:APPDATA\obs-studio\plugin_config\obs-parakeet-captions\models"
+```
+
+and then set **Model** to that file. `native/check-download.ps1` exercises the
+in-app downloader against the real repository (full transfer, resume, cancel,
+and corruption quarantine).
+
+
 
 Set **Subtitles (.srt)** in the filter properties to a file path and the plugin
 writes one cue per committed line, using the model's word timestamps. The file
@@ -139,16 +194,20 @@ after the filter (set a negative offset for a recording that began later).
 pwsh -File native/package.ps1
 ```
 
-Produces `dist\obs-parakeet-captions.zip` containing
-`obs-plugins\64bit\obs-parakeet-captions.dll` and
-`data\obs-plugins\obs-parakeet-captions\locale\en-US.ini`, which extracts into
-the OBS installation root.
+Produces `dist\obs-parakeet-captions.zip` (~433 MB) containing the plugin, the
+locale data, and the complete runtime under
+`data\obs-plugins\obs-parakeet-captions\bin\` (installed size ~580 MB, dominated
+by `cublasLt64_13.dll`). Extract it into the OBS installation root; no models
+are included.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `could not load '<path>' (error 127)`, captions never start | Another plugin already has `ggml.dll` loaded — `obs-localvocal` ships its own. Windows resolves DLL imports by base name, so the two builds cannot coexist. | Disable or remove `obs-localvocal` (`obs-localvocal.dll` + `whisper.dll`), or build parakeet statically into this plugin. |
+| `could not load '<path>' (error 126)` | A dependency of the runtime DLL is missing — usually `cublas64_13.dll`, `cublasLt64_13.dll`, `cudart64_13.dll` or `vcomp140.dll`, which live beside it in `…\obs-parakeet-captions\bin\`. | Reinstall the package so `bin\` is complete, or run `dumpbin /dependents` on `parakeet.dll`. |
+| `error 127` in a build from before the rename | Another plugin already loaded a bare `ggml.dll` (obs-localvocal ships one) and Windows resolved imports by base name. | Use the current build: its runtime imports `pkc_ggml*.dll`, so both plugins can be loaded at once. |
+| Model list is empty or says the catalogue could not be fetched | The firewall or proxy blocked the Hugging Face API, or the machine is offline. | Allow OBS through the firewall and press **Refresh list**; downloaded models still work through the **Model** path. |
+| Download ends with `digest mismatch` | The bytes on disk did not match the published SHA-256 (partial file from an older transfer, or a proxy that rewrites content). | The file is quarantined as `.bad`; delete it and download again. |
 | Model loads but no captions | The source is silent, or speech never pauses (segments are cut at 12 s), or the text source is not in the scene. | Check the source's audio meter; look for `worker: in=… rms=…` in the log. |
 | Captions appear in the wrong place | The plugin-created text source keeps its default bottom-centre transform. | Move/scale the `Parakeet Captions` source; or select your own text source in the filter properties. |
 

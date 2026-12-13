@@ -140,6 +140,18 @@ static DWORD WINAPI download_thread(LPVOID param)
 
 	make_dir_for(dl->dest);
 
+	/* Never replace an existing model file. The models folder may be a link to
+	 * the user's canonical model store, so an existing file is theirs: refuse and
+	 * report rather than overwrite it. The UI already skips a file whose digest
+	 * matches, so reaching this means a different file shares the name. */
+	if (GetFileAttributesA(dl->dest) != INVALID_FILE_ATTRIBUTES) {
+		set_message(dl,
+			    "a file already exists at %s; move or delete it before downloading",
+			    dl->dest);
+		set_state(dl, PC_DL_FAILED);
+		return 1;
+	}
+
 	/* Hash whatever is already on disk so the digest stays a single stream. */
 	if (!hash_existing(dl, &existing, &ctx)) {
 		set_message(dl, "could not read the partial file");
@@ -321,7 +333,7 @@ static DWORD WINAPI download_thread(LPVOID param)
 		}
 	}
 
-	if (!MoveFileExA(dl->part, dl->dest, MOVEFILE_REPLACE_EXISTING)) {
+	if (!MoveFileExA(dl->part, dl->dest, 0)) {
 		set_message(dl, "could not move the download into place (%lu)", GetLastError());
 		rc = 1;
 		goto done;

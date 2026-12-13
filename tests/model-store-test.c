@@ -106,6 +106,31 @@ int main(void)
 	write_file(path, payload, len, "wb");
 	check("no digest -> PRESENT", pc_model_local_state("state-test.gguf", "") == PC_LOCAL_PRESENT);
 
+	/* Local enumeration: the properties list must show files even when the
+	 * catalogue is unavailable. */
+	{
+		pc_local_file files[8];
+		char second[600];
+		int count;
+
+		snprintf(second, sizeof(second), "%s\\state-test-2.gguf", dir);
+		write_file(second, payload, len, "wb");
+
+		count = pc_model_local_files(files, 8);
+		check("local enumeration finds both files", count == 2);
+		{
+			int found = 0, i;
+			for (i = 0; i < count; ++i) {
+				if (strcmp(files[i].name, "state-test.gguf") == 0 && files[i].size == len)
+					found++;
+				if (strcmp(files[i].name, "state-test-2.gguf") == 0)
+					found++;
+			}
+			check("local enumeration reports names and sizes", found == 2);
+		}
+		DeleteFileA(second);
+	}
+
 	DeleteFileA(path);
 	DeleteFileA(part);
 

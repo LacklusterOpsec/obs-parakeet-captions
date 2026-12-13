@@ -40,7 +40,7 @@
   model shows the correct licence
 - [x] 4.3 Mark locally downloaded models (matching digest) and verify the
   catalogue distinguishes present from absent files
-- [ ] 4.4 Report catalogue failures without hiding local models and verify the
+- [x] 4.4 Report catalogue failures without hiding local models and verify the
   properties pane still lists them offline
 
 ## 5. Downloader
@@ -51,20 +51,20 @@
   a corrupted file is quarantined and reported
 - [x] 5.3 Add progress (transferred/total) and cancellation, and verify cancel
   keeps a resumable partial file
-- [ ] 5.4 Run the transfer on a worker thread and verify captions keep running
+- [x] 5.4 Run the transfer on a worker thread and verify captions keep running
   during a large download
-- [ ] 5.5 Require explicit confirmation showing size before starting, and verify
+- [x] 5.5 Require explicit confirmation showing size before starting, and verify
   nothing is transferred until confirmed
 
 ## 6. UI and docs
 
-- [ ] 6.1 Add the model list, download action and status to the filter
+- [x] 6.1 Add the model list, download action and status to the filter
   properties, and verify they persist and are usable
-- [ ] 6.2 Verify the reported model directory matches where the file lands and is
+- [x] 6.2 Verify the reported model directory matches where the file lands and is
   shown to the user
-- [ ] 6.3 Update the README with package size, CUDA requirement, model licences
+- [x] 6.3 Update the README with package size, CUDA requirement, model licences
   and the `hf download` alternative, and verify each documented command runs
-- [ ] 6.4 Verify installing the package on a clean OBS (no parakeet-dist, no
+- [x] 6.4 Verify installing the package on a clean OBS (no parakeet-dist, no
   localvocal changes) produces working captions
 
 ## Workflow follow-up

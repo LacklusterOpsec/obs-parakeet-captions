@@ -31,6 +31,14 @@ if (-not (Test-Path $exe)) {
 if (-not $Scratch) {
     $Scratch = Join-Path $env:TEMP "pc-download-check"
 }
+# This script deletes its scratch directory. Refuse to point it anywhere but a
+# temp folder, so it can never wipe a real models directory (or a junction to
+# one).
+$resolved = [System.IO.Path]::GetFullPath($Scratch)
+$tempRoot = [System.IO.Path]::GetFullPath($env:TEMP)
+if (-not $resolved.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "refusing to use '$resolved': the scratch directory must be under '$tempRoot'"
+}
 Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
 

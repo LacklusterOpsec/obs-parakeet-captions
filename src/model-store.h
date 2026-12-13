@@ -20,6 +20,15 @@ typedef enum {
 	PC_LOCAL_MISMATCH, /* complete on disk but the digest differs */
 } pc_local_state;
 
+typedef struct {
+	char name[160];
+	unsigned long long size;
+} pc_local_file;
+
+/* Lists .gguf files in the model directory, so the properties pane can show
+ * local models even when the catalogue is unavailable. Returns the count. */
+int pc_model_local_files(pc_local_file *out, int max_entries);
+
 /* `sha256` may be NULL/empty for files without LFS metadata, in which case an
  * existing file counts as present without verification. */
 pc_local_state pc_model_local_state(const char *filename, const char *sha256);

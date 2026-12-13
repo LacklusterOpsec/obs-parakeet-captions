@@ -67,6 +67,7 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "max_segment_seconds", 6);
 	obs_data_set_default_string(settings, "srt_path", "");
 	obs_data_set_default_string(settings, "model_component", "");
+	obs_data_set_default_string(settings, "model_download", "");
 	obs_data_set_default_double(settings, "srt_offset_s", 0.0);
 }
 
@@ -441,12 +442,29 @@ static const char *download_state_text(pc_dl_state state)
 	}
 }
 
-/* The list is rebuilt from the cached catalogue: no network and no hashing, so
- * it stays instant even with 82 entries. */
-static void fill_model_list(obs_property_t *list)
+static int catalogue_has(const char *name)
 {
 	int i, count = pc_models_count();
+
+	for (i = 0; i < count; ++i) {
+		const pc_model_entry *entry = pc_models_entry(i);
+		if (entry && strcmp(entry->path, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* The list is rebuilt from the cached catalogue plus the model directory: no
+ * network and no hashing, so it stays instant even with 82 entries. Local files
+ * are listed even when the catalogue failed, and a catalogue failure is shown
+ * as a trailing, non-selectable row rather than replacing the list. */
+static void fill_model_list(obs_property_t *list)
+{
+	pc_local_file locals[128];
+	int i, count = pc_models_count();
 	int added = 0;
+	int loading = pc_models_is_loading();
+	const char *err = pc_models_error();
 
 	obs_property_list_clear(list);
 	for (i = 0; i < count; ++i) {
@@ -462,19 +480,36 @@ static void fill_model_list(obs_property_t *list)
 		added++;
 	}
 
+	{
+		int local_count = pc_model_local_files(locals, 128);
+
+		for (i = 0; i < local_count; ++i) {
+			char label[420];
+
+			if (catalogue_has(locals[i].name))
+				continue;
+			snprintf(label, sizeof(label), "%s - %.0f MB - %s - local file",
+				 locals[i].name, (double)locals[i].size / 1048576.0,
+				 pc_model_licence(locals[i].name));
+			obs_property_list_add_string(list, label, locals[i].name);
+			added++;
+		}
+	}
+
 	if (!added) {
 		char label[300];
-		const char *err = pc_models_error();
 
-		if (pc_models_is_loading())
+		if (loading)
 			snprintf(label, sizeof(label), "%s",
 				 obs_module_text("CatalogueLoading"));
-		else if (err && *err)
-			snprintf(label, sizeof(label), obs_module_text("CatalogueOffline"),
-				 err);
 		else
 			snprintf(label, sizeof(label), "%s",
 				 obs_module_text("CatalogueUnavailable"));
+		obs_property_list_add_string(list, label, "");
+	} else if (!loading && err && *err) {
+		char label[400];
+
+		snprintf(label, sizeof(label), obs_module_text("CatalogueOfflineList"), err);
 		obs_property_list_add_string(list, label, "");
 	}
 }
@@ -638,6 +673,35 @@ static obs_properties_t *filter_get_properties(void *data)
 				OBS_PATH_FILE_SAVE, obs_module_text("SrtFilter"), NULL);
 	obs_properties_add_float_slider(props, "srt_offset_s", obs_module_text("SrtOffset"),
 					-30.0, 30.0, 0.5);
+
+	obs_properties_add_text(props, "model_section", obs_module_text("ModelSection"),
+				OBS_TEXT_INFO);
+	{
+		obs_property_t *list = obs_properties_add_list(
+			props, "model_download", obs_module_text("ModelDownloadList"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		fill_model_list(list);
+	}
+	obs_properties_add_button2(props, "model_refresh", obs_module_text("ModelRefresh"),
+				   model_refresh_clicked, f);
+	obs_properties_add_button2(props, "model_download_btn",
+				   obs_module_text("ModelDownloadButton"),
+				   model_download_clicked, f);
+	obs_properties_add_button2(props, "model_cancel_btn",
+				   obs_module_text("ModelCancelButton"), model_cancel_clicked, f);
+	obs_properties_add_button2(props, "model_use_btn", obs_module_text("ModelUseButton"),
+				   model_use_clicked, f);
+	{
+		char dir[512];
+		pc_models_dir(dir, sizeof(dir));
+		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("ModelDirectory"), dir);
+		obs_properties_add_text(props, "model_dir", buf, OBS_TEXT_INFO);
+	}
+	{
+		char status[600];
+		download_status_text(status, sizeof(status));
+		obs_properties_add_text(props, "download_status", status, OBS_TEXT_INFO);
+	}
 
 	if (f) {
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),

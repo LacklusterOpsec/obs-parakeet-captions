@@ -114,6 +114,39 @@ pc_local_state pc_model_local_brief(const char *filename)
 	return pc_model_partial_size(filename) > 0 ? PC_LOCAL_PARTIAL : PC_LOCAL_NONE;
 }
 
+int pc_model_local_files(pc_local_file *out, int max_entries)
+{
+	char dir[512], pattern[600];
+	WIN32_FIND_DATAA found;
+	HANDLE search;
+	int count = 0;
+
+	if (!out || max_entries <= 0)
+		return 0;
+
+	pc_models_dir(dir, sizeof(dir));
+	snprintf(pattern, sizeof(pattern), "%s\\*.gguf", dir);
+
+	search = FindFirstFileA(pattern, &found);
+	if (search == INVALID_HANDLE_VALUE)
+		return 0;
+
+	do {
+		if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (count >= max_entries)
+			break;
+
+		snprintf(out[count].name, sizeof(out[count].name), "%s", found.cFileName);
+		out[count].size = ((unsigned long long)found.nFileSizeHigh << 32) |
+				  found.nFileSizeLow;
+		count++;
+	} while (FindNextFileA(search, &found));
+
+	FindClose(search);
+	return count;
+}
+
 pc_local_state pc_model_local_state(const char *filename, const char *sha256){
 	char path[600];
 	char hex[65];
