@@ -2,12 +2,12 @@
 
 ## 1. Bank operations
 
-- [ ] 1.1 Add `rename(index, name)` and `merge(source, target)` to the identity
+- [x] 1.1 Add `rename(index, name)` and `merge(source, target)` to the identity
   bank, with the weighted centroid and capped count, verified with synthetic
   vectors
 - [ ] 1.2 Add a query that returns label, sample count and last score per entry,
   verified against a known bank
-- [ ] 1.3 Persist renames and merges through the existing `speakers.json` save,
+- [x] 1.3 Persist renames and merges through the existing `speakers.json` save,
   verified across a reload
 
 ## 2. Properties UI

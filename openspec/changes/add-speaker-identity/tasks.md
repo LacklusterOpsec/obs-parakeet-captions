@@ -7,16 +7,16 @@
   from the bundle's `voice` component with a stable dimension
 - [x] 1.2 Verify the binding and the reference CLI resolve the same encoder:
   the family and identity strings match what the CLI writes into its registry
-- [ ] 1.3 Record the fingerprint rules the bank must enforce (family mismatch
+- [x] 1.3 Record the fingerprint rules the bank must enforce (family mismatch
   starts empty, weights mismatch warns) and cover them in the bank load tests
 
 ## 2. Identity module
 
-- [ ] 2.1 Add a bank of speaker centroids with cosine matching, a bounded
+- [x] 2.1 Add a bank of speaker centroids with cosine matching, a bounded
   sample count and a 16-speaker cap, verified with synthetic vectors
-- [ ] 2.2 Add threshold handling and return the decision score, verified above
+- [x] 2.2 Add threshold handling and return the decision score, verified above
   and below the threshold
-- [ ] 2.3 Add save/load of the bank as JSON tagged with the encoder fingerprint,
+- [x] 2.3 Add save/load of the bank as JSON tagged with the encoder fingerprint,
   verified by round-tripping and by a mismatched-family load starting empty
 
 ## 3. Worker integration

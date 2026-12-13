@@ -69,8 +69,17 @@ add_custom_target(check-api
                   COMMAND parakeet-caption-attrib-parse-tests
                   COMMAND parakeet-caption-rolling-tests
                   COMMAND parakeet-caption-speaker-tests
+                  COMMAND parakeet-caption-speaker-bank-tests
                   DEPENDS parakeet-caption-api-tests parakeet-caption-attrib-parse-tests
-                          parakeet-caption-rolling-tests parakeet-caption-speaker-tests)
+                          parakeet-caption-rolling-tests parakeet-caption-speaker-tests
+                          parakeet-caption-speaker-bank-tests)
+
+add_executable(parakeet-caption-speaker-bank-tests
+               tests/speaker-bank-test.c src/speaker-bank.c)
+target_include_directories(parakeet-caption-speaker-bank-tests PRIVATE src)
+if(NOT MSVC)
+  target_link_libraries(parakeet-caption-speaker-bank-tests PRIVATE m)
+endif()
 
 add_executable(parakeet-caption-speaker-embed-tests
                tests/speaker-embed-test.c src/parakeet-api.c src/parakeet-attrib.c)
