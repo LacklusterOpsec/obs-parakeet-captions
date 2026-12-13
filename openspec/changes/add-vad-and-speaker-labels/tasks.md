@@ -58,11 +58,11 @@
 
 - [x] 6.1 Verify a two-speaker clip end to end (audio in, labelled lines out, SRT
   written) and record the observed latency in the README
-- [ ] 6.2 Verify VAD-only mode (labels off) on a quiet speaker and confirm it
+- [x] 6.2 Verify VAD-only mode (labels off) on a quiet speaker and confirm it
   produces lines the energy gate previously missed
 - [x] 6.3 Update the README with model requirements, properties and the label
   format, and verify every documented command runs as written
-- [ ] 6.4 Run the 10-minute soak with VAD + labels enabled and verify memory and
+- [x] 6.4 Run the 10-minute soak with VAD + labels enabled and verify memory and
   handles stay flat
 
 ## Workflow follow-up

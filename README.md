@@ -214,6 +214,12 @@ first appearance and stays stable for the filter instance.
 - Labels stay off until a **second distinct voice** is observed, so a monologue
   is never prefixed; the status says `labels off: single speaker`.
 
+Caveat: the model may **renumber voices** when the active speaker set changes
+(for example after a long single-speaker stretch or a stream restart), which can
+relabel a voice mid-session. Numbering is stable for a given model index, but it
+cannot follow an index change — that needs the voice registry, which is a future
+change.
+
 Labels travel with the caption line, so SRT cues carry the same `Speaker N:`
 prefix as the on-screen text.
 
