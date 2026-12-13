@@ -2,32 +2,32 @@
 
 ## 1. Vendored build
 
-- [ ] 1.1 Add the parakeet.cpp subproject via FetchContent pinned to the recorded
-  commit, with server/tests off and a local `PARAKEET_SOURCE_DIR` override, and
-  verify a clean configure fetches and configures it
-- [ ] 1.2 Enable the shared ggml build and verify the plugin links against the
-  produced import libraries with CUDA on
-- [ ] 1.3 Record the runtime source commit in the build metadata and verify the
-  plugin logs it at load
-- [ ] 1.4 Verify an offline configure works with `PARAKEET_SOURCE_DIR` set to the
-  local checkout and no network access
+- [x] 1.1 Clone the pinned commit and build the runtime as its own project
+  (`native/fetch-runtime.ps1`, `native/build-runtime.ps1`) with server/tests
+  off, and verify a clean configure and build succeed
+- [x] 1.2 Build ggml shared with CUDA on and verify the runtime loads its own
+  backends (the plugin loads the DLL at runtime, it does not link it)
+- [x] 1.3 Record the runtime source commit (fetch script + README) and verify
+  the plugin logs the runtime path it loaded
+- [x] 1.4 Verify configuring against a local `PARAKEET_SOURCE_DIR` checkout
+  works without a network fetch
 
 ## 2. Unique runtime names
 
-- [ ] 2.1 Set `OUTPUT_NAME` to `pkc_ggml*` for the ggml targets after
+- [x] 2.1 Set `OUTPUT_NAME` to `pkc_ggml*` for the ggml targets after
   `add_subdirectory` and verify the produced file names
-- [ ] 2.2 Verify `dumpbin /dependents` on the runtime contains no bare
+- [x] 2.2 Verify `dumpbin /dependents` on the runtime contains no bare
   `ggml*.dll` names (build-time check)
-- [ ] 2.3 Load the plugin in OBS with obs-localvocal enabled and verify both
+- [x] 2.3 Load the plugin in OBS with obs-localvocal enabled and verify both
   plugins work and the runtime ABI is reported
 
 ## 3. Runtime resolution and packaging
 
-- [ ] 3.1 Resolve the default runtime from `obs_get_module_data_path()` + `bin\`
+- [x] 3.1 Resolve the default runtime from `obs_get_module_data_path()` + `bin\`
   and verify a fresh install needs no path configuration
-- [ ] 3.2 Keep `library_path` as an override and verify a user-built DLL takes
+- [x] 3.2 Keep `library_path` as an override and verify a user-built DLL takes
   precedence
-- [ ] 3.3 Report runtime path, ABI and model in the status pane and verify on a
+- [x] 3.3 Report runtime path, ABI and model in the status pane and verify on a
   successful and a missing-runtime start
 - [ ] 3.4 Extend `native/package.ps1` to include the runtime directory and verify
   the zip contains the plugin, runtime and data with the expected sizes

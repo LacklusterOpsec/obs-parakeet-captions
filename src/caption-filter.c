@@ -10,6 +10,8 @@
 #include <media-io/audio-io.h>
 #include <plugin-support.h>
 
+#include <stdlib.h>
+
 #include "parakeet-common.h"
 #include "caption-text.h"
 #include "caption-worker.h"
@@ -86,9 +88,17 @@ static void filter_start_worker(struct caption_filter *f)
 	/* No explicit library: use the runtime shipped with the plugin. */
 	if (!library[0]) {
 		const char *data = obs_get_module_data_path(obs_current_module());
-		if (data && *data)
-			snprintf(f->default_lib, sizeof(f->default_lib), "%s/bin/parakeet.dll",
-				 data);
+		if (data && *data) {
+			snprintf(f->default_lib, sizeof(f->default_lib), "%s/bin/parakeet.dll", data);
+
+			/* OBS returns a path relative to its bin directory; LoadLibraryEx
+			 * with LOAD_WITH_ALTERED_SEARCH_PATH requires an absolute one. */
+			{
+				char absolute[1024];
+				if (_fullpath(absolute, f->default_lib, sizeof(absolute)))
+					snprintf(f->default_lib, sizeof(f->default_lib), "%s", absolute);
+			}
+		}
 		library = f->default_lib;
 	}
 

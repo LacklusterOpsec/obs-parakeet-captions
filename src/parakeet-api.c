@@ -128,13 +128,19 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 		DWORD last = GetLastError();
 		HMODULE clash = GetModuleHandleW(L"ggml.dll");
 
-		if (clash) {
+		if (last == 127 && clash) {
 			set_err(err, err_len,
-				"could not load '%s' (error %lu): 'ggml.dll' is already loaded "
+				"could not load '%s' (error 127): 'ggml.dll' is already loaded "
 				"in this OBS process by another plugin (obs-localvocal ships "
 				"one). Disable/remove obs-localvocal, or build parakeet "
 				"statically into this plugin.",
-				library_path, last);
+				library_path);
+		} else if (last == 126) {
+			set_err(err, err_len,
+				"could not load '%s' (error 126): a dependency is missing. "
+				"Check `dumpbin /dependents` on parakeet.dll and its pkc_ggml* "
+				"neighbours; the CUDA runtime and vcomp140 must sit beside them.",
+				library_path);
 		} else {
 			set_err(err, err_len, "could not load '%s' (error %lu)", library_path, last);
 		}

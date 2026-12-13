@@ -39,9 +39,15 @@ parakeet.cpp is vendored and built from a pinned commit
 (`01abde80dd018570f7590bf59fcb46a495e8c0c2`) with its shared libraries renamed
 `pkc_ggml*.dll`, so their base names cannot collide with another OBS plugin
 shipping `ggml.dll` (obs-localvocal does). The built runtime lands in
-`build_x64\rundir\<config>\obs-parakeet-captions\bin\` and the plugin uses it by
+`native\runtime\build\bin\` and is copied into
+`build_x64\rundir\<config>\obs-parakeet-captions\bin\`; the plugin uses that by
 default — no `library_path` needed. Set `library_path` to override it with your
 own build.
+
+The runtime directory also carries the DLLs it depends on outside the build
+tree: `cublas64_13`, `cublasLt64_13`, `cudart64_13` (CUDA toolkit) and
+`vcomp140` (MSVC OpenMP). Together that is roughly **580 MB**, dominated by
+`cublasLt64_13.dll` (476 MB), so the release package is large by design.
 
 `PARAKEET_SOURCE_DIR` points the build at a local checkout instead of fetching
 the pinned commit (offline builds):

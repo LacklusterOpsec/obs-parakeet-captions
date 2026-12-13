@@ -1,9 +1,13 @@
-# copy-runtime.cmake - copy the vendored runtime DLLs into the plugin data dir.
+# copy-runtime.cmake - copy the vendored runtime into the plugin data dir.
 #
 # Invoked from a POST_BUILD step. The runtime is built by its own project
 # (native/build-runtime.ps1), which may use Ninja (single-config: files land in
 # build/, build/bin/, build/parakeet/) or the Visual Studio generator
 # (build/<Config>/...). Search recursively instead of assuming a layout.
+#
+# Everything in that tree is ours to ship: parakeet.dll, the renamed ggml
+# backends (pkc_ggml*), and the CUDA/OpenMP redistributables the build script
+# copies in (cublas*, cudart*, vcomp140).
 #
 # A missing runtime is a warning, not an error: the plugin still works with an
 # explicitly configured library path.
@@ -17,14 +21,7 @@ if(NOT EXISTS "${SRC}")
   return()
 endif()
 
-file(GLOB_RECURSE _all "${SRC}/*.dll")
-set(_dlls "")
-foreach(_f IN LISTS _all)
-  get_filename_component(_name "${_f}" NAME)
-  if(_name MATCHES "^(parakeet|pkc_ggml)[^/]*\\.dll$")
-    list(APPEND _dlls "${_f}")
-  endif()
-endforeach()
+file(GLOB_RECURSE _dlls "${SRC}/*.dll")
 
 if(NOT _dlls)
   message(WARNING "no runtime DLLs under ${SRC}; build it with native/build-runtime.ps1")
