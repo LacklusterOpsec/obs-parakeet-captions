@@ -26,18 +26,20 @@ if(CMAKE_CXX_STANDARD GREATER_EQUAL 20)
   list(APPEND _obs_msvc_cpp_options /Zc:char8_t-)
 endif()
 
+# MSVC-only flags, scoped to C/C++ so they never reach CUDA sources (nvcc
+# rejects /GL, /Brepro and friends as unexpected inputs).
+set(_obs_msvc_plain /W3 /utf-8 /Brepro /permissive-)
+set(_obs_msvc_opt /Gy /GL /Oi)
+
 add_compile_options(
-  /W3
-  /utf-8
-  /Brepro
-  /permissive-
+  "$<$<COMPILE_LANG_AND_ID:C,MSVC>:${_obs_msvc_plain}>"
+  "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_obs_msvc_plain}>"
+  "$<$<AND:$<COMPILE_LANG_AND_ID:C,MSVC>,$<NOT:$<CONFIG:Debug>>>:${_obs_msvc_opt}>"
+  "$<$<AND:$<COMPILE_LANG_AND_ID:CXX,MSVC>,$<NOT:$<CONFIG:Debug>>>:${_obs_msvc_opt}>"
   "$<$<COMPILE_LANG_AND_ID:C,MSVC>:${_obs_msvc_c_options}>"
   "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_obs_msvc_cpp_options}>"
   "$<$<COMPILE_LANG_AND_ID:C,Clang>:${_obs_clang_c_options}>"
   "$<$<COMPILE_LANG_AND_ID:CXX,Clang>:${_obs_clang_cxx_options}>"
-  $<$<NOT:$<CONFIG:Debug>>:/Gy>
-  $<$<NOT:$<CONFIG:Debug>>:/GL>
-  $<$<NOT:$<CONFIG:Debug>>:/Oi>
 )
 
 add_compile_definitions(

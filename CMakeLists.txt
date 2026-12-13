@@ -67,3 +67,22 @@ if(MSVC)
 endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# ---------------------------------------------------------------------------
+# Vendored parakeet runtime
+#
+# Built as its own CMake project (native/build-runtime.ps1) so OBS's MSVC-only
+# options never reach CUDA and the plugin build stays independent. The runtime's
+# shared libraries are renamed pkc_ggml*, so their base names cannot collide
+# with another plugin shipping ggml.dll. This step copies the built runtime next
+# to the plugin data; missing runtime is a warning, not a build failure.
+# ---------------------------------------------------------------------------
+set(_runtime_dst "${CMAKE_BINARY_DIR}/rundir/$<CONFIG>/obs-parakeet-captions/bin")
+set(_runtime_src "${CMAKE_CURRENT_SOURCE_DIR}/native/runtime/build")
+
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+  COMMAND ${CMAKE_COMMAND}
+          "-DSRC=${_runtime_src}"
+          "-DDST=${_runtime_dst}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy-runtime.cmake"
+  COMMENT "Copying the vendored parakeet runtime (if built)")

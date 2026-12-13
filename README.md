@@ -27,19 +27,53 @@ CLI/non-OBS tool.
 | OBS Studio 33.0.3 | pinned; a different major needs a rebuild |
 | Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 |
 | CMake 3.28+ | the VS-bundled CMake works |
-| `parakeet.dll` + a GGUF model | runtime inputs, not bundled |
+| CUDA Toolkit 13.5 | **build only** — required to compile the vendored parakeet runtime |
+| `parakeet.dll` + a GGUF model | runtime inputs; the DLL is bundled, the model is downloaded or supplied |
 
 Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
 Qt is not a dependency (`ENABLE_QT=OFF`).
 
-## Build
+### Runtime
+
+parakeet.cpp is vendored and built from a pinned commit
+(`01abde80dd018570f7590bf59fcb46a495e8c0c2`) with its shared libraries renamed
+`pkc_ggml*.dll`, so their base names cannot collide with another OBS plugin
+shipping `ggml.dll` (obs-localvocal does). The built runtime lands in
+`build_x64\rundir\<config>\obs-parakeet-captions\bin\` and the plugin uses it by
+default — no `library_path` needed. Set `library_path` to override it with your
+own build.
+
+`PARAKEET_SOURCE_DIR` points the build at a local checkout instead of fetching
+the pinned commit (offline builds):
 
 ```powershell
-$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-
-& $cmake --preset windows-x64      # first run downloads deps and builds libobs (~2 min here)
-& $cmake --build --preset windows-x64
+pwsh -File native/fetch-runtime.ps1        # clone + pin + patch
+cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/src/obs-parakeet-captions/.deps/parakeet-src
 ```
+
+## Build
+
+The runtime and the plugin are separate CMake projects on purpose: OBS's
+MSVC-only compile options must not leak into CUDA, and the plugin build should
+not depend on the runtime's generation state.
+
+```powershell
+# 1. source: clone the pinned commit, patch it for embedded use
+pwsh -File native/fetch-runtime.ps1
+
+# 2. runtime: parakeet.dll + pkc_ggml*.dll (first build compiles ggml + CUDA)
+pwsh -File native/build-runtime.ps1 -Parallel 20
+
+# 3. plugin
+$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+& $cmake --preset windows-x64
+& $cmake --build --preset windows-x64 --parallel 20
+```
+
+The plugin's post-build step copies the runtime into
+`build_x64\rundir\<config>\obs-parakeet-captions\bin\`. If the runtime has not
+been built, the copy warns and the plugin still works with an explicit
+`library_path`.
 
 Output:
 

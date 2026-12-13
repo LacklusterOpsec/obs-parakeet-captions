@@ -36,6 +36,7 @@ struct caption_filter {
 	char library_path[512];
 	char srt_path[512];
 	char component[64];
+	char default_lib[600];
 	double srt_offset_s;
 	char language[64];
 	int caption_lines;
@@ -75,9 +76,24 @@ static void filter_stop_worker(struct caption_filter *f)
 static void filter_start_worker(struct caption_filter *f)
 {
 	const char *text_name;
+	const char *library = f->library_path;
 
-	if (!f->model_path[0] || !f->library_path[0]) {
-		PC_LOG_INFO("filter id=%s: model or library not set; captions stay off", f->id);
+	if (!f->model_path[0]) {
+		PC_LOG_INFO("filter id=%s: no model set; captions stay off", f->id);
+		return;
+	}
+
+	/* No explicit library: use the runtime shipped with the plugin. */
+	if (!library[0]) {
+		const char *data = obs_get_module_data_path(obs_current_module());
+		if (data && *data)
+			snprintf(f->default_lib, sizeof(f->default_lib), "%s/bin/parakeet.dll",
+				 data);
+		library = f->default_lib;
+	}
+
+	if (!library[0]) {
+		PC_LOG_INFO("filter id=%s: no runtime found (set the library path)", f->id);
 		return;
 	}
 
@@ -85,14 +101,14 @@ static void filter_start_worker(struct caption_filter *f)
 		filter_resolve_text(f);
 
 	text_name = f->text_source ? obs_source_get_name(f->text_source) : f->text_name;
-	f->worker = pc_worker_start(f->ring, f->sample_rate, f->library_path, f->model_path,
-				    f->language, text_name, f->caption_lines,
-				    f->max_segment_seconds, f->srt_path, f->srt_offset_s,
-				    f->component);
+	f->worker = pc_worker_start(f->ring, f->sample_rate, library, f->model_path, f->language,
+				    text_name, f->caption_lines, f->max_segment_seconds,
+				    f->srt_path, f->srt_offset_s, f->component);
 	if (!f->worker)
 		PC_LOG_INFO("filter id=%s: could not start the transcription worker", f->id);
 	else
-		PC_LOG_INFO("filter id=%s: worker started (%s)", f->id, f->model_path);
+		PC_LOG_INFO("filter id=%s: worker started (model=%s runtime=%s)", f->id,
+			    f->model_path, library);
 }
 
 /* Grab (or create) the text source. Called on activation and after a settings
