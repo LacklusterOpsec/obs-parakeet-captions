@@ -1,0 +1,29 @@
+#pragma once
+
+#include "model-catalog.h"
+
+#include <stddef.h>
+
+/* Per-user model directory:
+ * %APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\models */
+void pc_models_dir(char *out, size_t len);
+int pc_model_path(const char *filename, char *out, size_t len);
+
+/* Licence and attribution label for a published file, from the repository's
+ * per-family licence map. Never returns NULL. */
+const char *pc_model_licence(const char *filename);
+
+typedef enum {
+	PC_LOCAL_NONE = 0, /* not downloaded */
+	PC_LOCAL_PARTIAL,  /* a .part file exists and can be resumed */
+	PC_LOCAL_PRESENT,  /* complete, and matches the published digest */
+	PC_LOCAL_MISMATCH, /* complete on disk but the digest differs */
+} pc_local_state;
+
+/* `sha256` may be NULL/empty for files without LFS metadata, in which case an
+ * existing file counts as present without verification. */
+pc_local_state pc_model_local_state(const char *filename, const char *sha256);
+
+/* Presence only: no hashing. For listing many models in the properties pane. */
+pc_local_state pc_model_local_brief(const char *filename);
+unsigned long long pc_model_partial_size(const char *filename);

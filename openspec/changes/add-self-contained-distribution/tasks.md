@@ -29,27 +29,27 @@
   precedence
 - [x] 3.3 Report runtime path, ABI and model in the status pane and verify on a
   successful and a missing-runtime start
-- [ ] 3.4 Extend `native/package.ps1` to include the runtime directory and verify
+- [x] 3.4 Extend `native/package.ps1` to include the runtime directory and verify
   the zip contains the plugin, runtime and data with the expected sizes
 
 ## 4. Catalogue
 
-- [ ] 4.1 Fetch the Hugging Face tree for the model repository and parse
+- [x] 4.1 Fetch the Hugging Face tree for the model repository and parse
   `path`/`size`/`lfs.oid` into a catalogue, verified against a captured response
-- [ ] 4.2 Add the licence/attribution map per model family and verify each listed
+- [x] 4.2 Add the licence/attribution map per model family and verify each listed
   model shows the correct licence
-- [ ] 4.3 Mark locally downloaded models (matching digest) and verify the
+- [x] 4.3 Mark locally downloaded models (matching digest) and verify the
   catalogue distinguishes present from absent files
 - [ ] 4.4 Report catalogue failures without hiding local models and verify the
   properties pane still lists them offline
 
 ## 5. Downloader
 
-- [ ] 5.1 Implement WinHTTP GET with `Range` resume to the plugin model
+- [x] 5.1 Implement WinHTTP GET with `Range` resume to the plugin model
   directory, and verify an interrupted transfer resumes from the partial file
-- [ ] 5.2 Stream SHA-256 while downloading and compare with `lfs.oid`, and verify
+- [x] 5.2 Stream SHA-256 while downloading and compare with `lfs.oid`, and verify
   a corrupted file is quarantined and reported
-- [ ] 5.3 Add progress (transferred/total) and cancellation, and verify cancel
+- [x] 5.3 Add progress (transferred/total) and cancellation, and verify cancel
   keeps a resumable partial file
 - [ ] 5.4 Run the transfer on a worker thread and verify captions keep running
   during a large download

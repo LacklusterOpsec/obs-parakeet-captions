@@ -17,6 +17,8 @@
 #include "caption-worker.h"
 #include "audio-ring.h"
 #include "audio-tap.h"
+#include "model-manager.h"
+#include "model-store.h"
 
 #define DEFAULT_TEXT_SOURCE "Parakeet Captions"
 #define TAP_CAPACITY_FRAMES (48000 * 4) /* 4 s at 48 kHz */
@@ -24,6 +26,7 @@
 
 struct caption_filter {
 	obs_source_t *source;
+	obs_data_t *settings; /* live settings, for the model buttons */
 	char id[64];          /* stable across restarts, saved in settings */
 	char *source_name;    /* the OBS source this filter sits on */
 	char text_name[160];  /* text source captions are written to */
@@ -144,6 +147,8 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	const char *name;
 
 	f->source = source;
+	f->settings = settings;
+	obs_data_addref(settings);
 
 	/* Saved with the filter, so the same text source is used after a restart. */
 	stored = obs_data_get_string(settings, "instance_id");
@@ -220,6 +225,8 @@ static void filter_destroy(void *data)
 	pc_ring_destroy(f->ring);
 	bfree(f->scratch);
 	bfree(f->source_name);
+	if (f->settings)
+		obs_data_release(f->settings);
 	bfree(f);
 }
 
@@ -404,6 +411,196 @@ static bool enum_text_sources(void *param, obs_source_t *source)
 		obs_property_list_add_string(list, name, name);
 
 	return true;
+}
+
+static const char *model_state_text(pc_local_state state)
+{
+	switch (state) {
+	case PC_LOCAL_PRESENT:
+		return obs_module_text("ModelPresent");
+	case PC_LOCAL_PARTIAL:
+		return obs_module_text("ModelPartial");
+	case PC_LOCAL_MISMATCH:
+		return obs_module_text("ModelMismatch");
+	default:
+		return obs_module_text("ModelMissing");
+	}
+}
+
+static const char *download_state_text(pc_dl_state state)
+{
+	switch (state) {
+	case PC_DL_DONE:
+		return obs_module_text("DownloadDone");
+	case PC_DL_FAILED:
+		return obs_module_text("DownloadFailed");
+	case PC_DL_CANCELLED:
+		return obs_module_text("DownloadCancelled");
+	default:
+		return obs_module_text("DownloadRunning");
+	}
+}
+
+/* The list is rebuilt from the cached catalogue: no network and no hashing, so
+ * it stays instant even with 82 entries. */
+static void fill_model_list(obs_property_t *list)
+{
+	int i, count = pc_models_count();
+	int added = 0;
+
+	obs_property_list_clear(list);
+	for (i = 0; i < count; ++i) {
+		const pc_model_entry *entry = pc_models_entry(i);
+		char label[420];
+
+		if (!entry)
+			continue;
+		snprintf(label, sizeof(label), "%s - %.0f MB - %s - %s", entry->path,
+			 (double)entry->size / 1048576.0, pc_model_licence(entry->path),
+			 model_state_text(pc_model_local_brief(entry->path)));
+		obs_property_list_add_string(list, label, entry->path);
+		added++;
+	}
+
+	if (!added) {
+		char label[300];
+		const char *err = pc_models_error();
+
+		if (pc_models_is_loading())
+			snprintf(label, sizeof(label), "%s",
+				 obs_module_text("CatalogueLoading"));
+		else if (err && *err)
+			snprintf(label, sizeof(label), obs_module_text("CatalogueOffline"),
+				 err);
+		else
+			snprintf(label, sizeof(label), "%s",
+				 obs_module_text("CatalogueUnavailable"));
+		obs_property_list_add_string(list, label, "");
+	}
+}
+
+static const pc_model_entry *find_model(const char *name)
+{
+	int i, count = pc_models_count();
+
+	if (!name || !*name)
+		return NULL;
+	for (i = 0; i < count; ++i) {
+		const pc_model_entry *entry = pc_models_entry(i);
+		if (entry && strcmp(entry->path, name) == 0)
+			return entry;
+	}
+	return NULL;
+}
+
+static bool model_refresh_clicked(obs_properties_t *props, obs_property_t *property,
+				  void *data)
+{
+	obs_property_t *list;
+
+	UNUSED_PARAMETER(property);
+	UNUSED_PARAMETER(data);
+
+	pc_models_refresh();
+	list = obs_properties_get(props, "model_download");
+	if (list)
+		fill_model_list(list);
+	return true;
+}
+
+static bool model_download_clicked(obs_properties_t *props, obs_property_t *property,
+				   void *data)
+{
+	struct caption_filter *f = data;
+	const char *name;
+	const pc_model_entry *entry;
+	char err[256] = {0};
+
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(property);
+
+	if (!f || !f->settings)
+		return false;
+
+	name = obs_data_get_string(f->settings, "model_download");
+	entry = find_model(name);
+	if (!entry)
+		return false;
+
+	if (pc_model_local_state(entry->path, entry->sha256) == PC_LOCAL_PRESENT) {
+		PC_LOG_INFO("model %s is already downloaded and verified", entry->path);
+		return true;
+	}
+
+	if (pc_models_download(entry->path, entry->sha256, entry->size, err, sizeof(err)))
+		PC_LOG_INFO("download started: %s (%.0f MB, %s)", entry->path,
+			    (double)entry->size / 1048576.0, pc_model_licence(entry->path));
+	else
+		PC_LOG_INFO("download not started: %s", err);
+	return true;
+}
+
+static bool model_cancel_clicked(obs_properties_t *props, obs_property_t *property,
+				 void *data)
+{
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(property);
+	UNUSED_PARAMETER(data);
+
+	pc_models_cancel();
+	PC_LOG_INFO("download cancellation requested");
+	return true;
+}
+
+static bool model_use_clicked(obs_properties_t *props, obs_property_t *property,
+			      void *data)
+{
+	struct caption_filter *f = data;
+	const pc_model_entry *entry;
+	const char *name;
+	char path[600];
+
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(property);
+
+	if (!f || !f->settings)
+		return false;
+
+	name = obs_data_get_string(f->settings, "model_download");
+	entry = find_model(name);
+	if (!entry)
+		return false;
+
+	if (pc_model_local_state(entry->path, entry->sha256) != PC_LOCAL_PRESENT) {
+		PC_LOG_INFO("model %s is not downloaded and verified yet", entry->path);
+		return true;
+	}
+
+	pc_model_path(entry->path, path, sizeof(path));
+	obs_data_set_string(f->settings, "model_path", path);
+	obs_source_update(f->source, f->settings);
+	PC_LOG_INFO("using model %s", path);
+	return true;
+}
+
+static void download_status_text(char *buf, size_t len)
+{
+	pc_download *dl = pc_models_active();
+	char message[400];
+	unsigned long long done, total;
+
+	if (!dl) {
+		snprintf(buf, len, "%s", obs_module_text("NoDownload"));
+		return;
+	}
+
+	pc_download_message(dl, message, sizeof(message));
+	done = pc_download_bytes(dl);
+	total = pc_download_total(dl);
+	snprintf(buf, len, "%s - %.1f / %.1f MB (%.0f%%) - %s", download_state_text(
+			 pc_download_state(dl)),
+		 (double)done / 1048576.0, (double)total / 1048576.0,
+		 total ? 100.0 * (double)done / (double)total : 0.0, message);
 }
 
 static obs_properties_t *filter_get_properties(void *data)

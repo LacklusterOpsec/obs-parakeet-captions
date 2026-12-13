@@ -35,7 +35,9 @@ if(ENABLE_QT)
 endif()
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
-                                           src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c
+                                           src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c src/model-catalog.c
+                                           src/model-store.c src/model-download.c src/sha256.c
+                                           src/model-manager.c
                                            src/srt-writer.c src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
@@ -59,6 +61,37 @@ target_include_directories(parakeet-caption-attrib-tests PRIVATE src)
 target_link_libraries(parakeet-caption-attrib-tests PRIVATE OBS::libobs)
 add_custom_target(check-attrib COMMAND parakeet-caption-attrib-tests
                   DEPENDS parakeet-caption-attrib-tests)
+
+add_executable(parakeet-caption-catalog-tests tests/model-catalog-test.c src/model-catalog.c)
+target_include_directories(parakeet-caption-catalog-tests PRIVATE src)
+target_link_libraries(parakeet-caption-catalog-tests PRIVATE winhttp)
+add_custom_target(check-catalog COMMAND parakeet-caption-catalog-tests
+                  DEPENDS parakeet-caption-catalog-tests)
+
+add_executable(parakeet-caption-sha256-tests tests/sha256-test.c src/sha256.c)
+target_include_directories(parakeet-caption-sha256-tests PRIVATE src)
+add_custom_target(check-sha256 COMMAND parakeet-caption-sha256-tests
+                  DEPENDS parakeet-caption-sha256-tests)
+
+add_executable(parakeet-caption-download-tests
+               tests/downloader-test.c src/model-download.c src/model-store.c src/sha256.c)
+target_include_directories(parakeet-caption-download-tests PRIVATE src)
+target_link_libraries(parakeet-caption-download-tests PRIVATE winhttp shell32)
+add_custom_target(check-download COMMAND parakeet-caption-download-tests
+                  DEPENDS parakeet-caption-download-tests)
+
+add_executable(parakeet-caption-model-store-tests
+               tests/model-store-test.c src/model-store.c src/sha256.c)
+target_include_directories(parakeet-caption-model-store-tests PRIVATE src)
+target_link_libraries(parakeet-caption-model-store-tests PRIVATE shell32)
+add_test(NAME model-store COMMAND parakeet-caption-model-store-tests)
+set_tests_properties(model-store PROPERTIES
+                     ENVIRONMENT "PC_MODELS_DIR=${CMAKE_BINARY_DIR}/models-test")
+add_custom_target(check-model-store COMMAND parakeet-caption-model-store-tests
+                  DEPENDS parakeet-caption-model-store-tests)
+
+# The plugin uses the catalogue and the downloader from its properties pane.
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE winhttp shell32)
 
 if(MSVC)
   # <stdatomic.h> is gated behind this switch in MSVC's C17 mode.
