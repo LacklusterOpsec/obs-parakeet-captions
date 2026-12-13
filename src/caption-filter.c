@@ -524,6 +524,8 @@ static int catalogue_has(const char *name)
  * network and no hashing, so it stays instant even with 82 entries. Local files
  * are listed even when the catalogue failed, and a catalogue failure is shown
  * as a trailing, non-selectable row rather than replacing the list. */
+static obs_property_t *find_prop(obs_properties_t *props, const char *name);
+
 static void fill_model_list(obs_property_t *list)
 {
 	pc_local_file locals[128];
@@ -603,7 +605,7 @@ static bool model_refresh_clicked(obs_properties_t *props, obs_property_t *prope
 	UNUSED_PARAMETER(data);
 
 	pc_models_refresh();
-	list = obs_properties_get(props, "model_download");
+	list = find_prop(props, "model_download");
 	if (list)
 		fill_model_list(list);
 	return true;
@@ -786,10 +788,10 @@ static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *prop
 
 		/* The pane is a snapshot: repopulate the combos so the new name shows
 		 * at once instead of only after the dialog is reopened. */
-		list = obs_properties_get(props, "speaker_select");
+		list = find_prop(props, "speaker_select");
 		if (list)
 			fill_speaker_list(list, f, -1);
-		list = obs_properties_get(props, "speaker_merge_target");
+		list = find_prop(props, "speaker_merge_target");
 		if (list)
 			fill_speaker_list(list, f, -1);
 	} else {
@@ -824,111 +826,243 @@ static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *prope
 		obs_data_set_int(f->settings, "speaker_select", 0);
 		obs_data_set_int(f->settings, "speaker_merge_target", 0);
 
-		list = obs_properties_get(props, "speaker_select");
+		list = find_prop(props, "speaker_select");
 		if (list)
 			fill_speaker_list(list, f, -1);
-		list = obs_properties_get(props, "speaker_merge_target");
+		list = find_prop(props, "speaker_merge_target");
 		if (list)
 			fill_speaker_list(list, f, -1);
 	}
 	return true;
 }
 
+/* Looks a property up by name across groups. Group children live in their own
+ * obs_properties_t, and callbacks receive the topmost object, so
+ * obs_properties_get() alone cannot reach them. */
+static obs_property_t *find_prop(obs_properties_t *props, const char *name)
+{
+	obs_property_t *p;
+
+	if (!props || !name)
+		return NULL;
+
+	for (p = obs_properties_first(props); p;) {
+		const char *pname = obs_property_name(p);
+
+		if (pname && strcmp(pname, name) == 0)
+			return p;
+
+		if (obs_property_get_type(p) == OBS_PROPERTY_GROUP) {
+			obs_properties_t *child = obs_property_group_content(p);
+			obs_property_t *hit = child ? find_prop(child, name) : NULL;
+
+			if (hit)
+				return hit;
+		}
+		if (!obs_property_next(&p))
+			break;
+	}
+	return NULL;
+}
+
+/* The four label-only settings are pointless with labels off, so they follow
+ * the checkbox instead of sitting there looking required. */
+static bool labels_modified(obs_properties_t *props, obs_property_t *property,
+			    obs_data_t *settings)
+{
+	static const char *names[] = {"diar_path", "speaker_path", "speaker_threshold",
+				      "diar_latency"};
+	bool on = obs_data_get_bool(settings, "labels_enabled");
+	size_t i;
+
+	UNUSED_PARAMETER(property);
+
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+		obs_property_t *p = find_prop(props, names[i]);
+
+		if (p)
+			obs_property_set_enabled(p, on);
+	}
+	return true;
+}
+
+static void capture_status_text(struct caption_filter *f, char *buf, size_t len)
+{
+	if (f && f->worker && f->active)
+		snprintf(buf, len, "\xE2\x97\x8F Capturing from %s",
+			 (f->source_name && *f->source_name) ? f->source_name : "source");
+	else
+		snprintf(buf, len, "\xE2\x97\x8B Not capturing");
+}
+
 static obs_properties_t *filter_get_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
-	obs_property_t *source_list;
 	struct caption_filter *f = data;
-	char buf[256];
+	char buf[600];
 
-	/* A dropdown, not a text field: OBS fires `update` on every keystroke of a
-	 * text property, and creating a source per character litters the scene. */
-	source_list = obs_properties_add_list(props, "caption_text_source",
-					      obs_module_text("CaptionTextSource"),
-					      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(source_list, obs_module_text("AutoCreateText"), "");
-	obs_enum_sources(enum_text_sources, source_list);
-
-	obs_properties_add_path(props, "model_path", obs_module_text("ModelPath"), OBS_PATH_FILE,
-				obs_module_text("ModelFilter"), NULL);
-	obs_properties_add_path(props, "library_path", obs_module_text("LibraryPath"), OBS_PATH_FILE,
-				obs_module_text("LibraryFilter"), NULL);
-	obs_properties_add_text(props, "language", obs_module_text("Language"), OBS_TEXT_DEFAULT);
-	obs_properties_add_int_slider(props, "caption_lines", obs_module_text("CaptionLines"),
-				      1, 5, 1);
-	obs_properties_add_int_slider(props, "max_segment_seconds",
-				      obs_module_text("MaxSegment"), 2, 30, 1);
+	/* Model ---------------------------------------------------------------- */
 	{
-		obs_property_t *component = obs_properties_add_list(
-			props, "model_component", obs_module_text("ModelComponent"),
-			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_properties_t *g = obs_properties_create();
+		obs_property_t *component;
+
+		obs_properties_add_path(g, "model_path", obs_module_text("ModelPath"),
+					OBS_PATH_FILE, obs_module_text("ModelFilter"), NULL);
+		obs_properties_add_path(g, "library_path", obs_module_text("LibraryPath"),
+					OBS_PATH_FILE, obs_module_text("LibraryFilter"), NULL);
+		component = obs_properties_add_list(g, "model_component",
+						    obs_module_text("ModelComponent"),
+						    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(component, obs_module_text("ComponentAuto"), "");
 		obs_property_list_add_string(component, "asr", "asr");
+		obs_property_set_long_description(component, obs_module_text("ComponentHelp"));
+		obs_properties_add_group(props, "group_model", obs_module_text("GroupModel"),
+					 OBS_GROUP_NORMAL, g);
 	}
-	obs_properties_add_path(props, "vad_path", obs_module_text("VadPath"), OBS_PATH_FILE,
-				obs_module_text("ModelFilter"), NULL);
-	obs_properties_add_bool(props, "labels_enabled", obs_module_text("LabelsEnabled"));
-	obs_properties_add_path(props, "diar_path", obs_module_text("DiarPath"), OBS_PATH_FILE,
-				obs_module_text("ModelFilter"), NULL);
-	obs_properties_add_path(props, "speaker_path", obs_module_text("SpeakerPath"),
-				OBS_PATH_FILE, obs_module_text("ModelFilter"), NULL);
-	obs_properties_add_float_slider(props, "speaker_threshold",
-					obs_module_text("SpeakerThreshold"), 0.30, 0.95, 0.01);
+
+	/* Captioning ----------------------------------------------------------- */
 	{
-		obs_property_t *latency = obs_properties_add_list(
-			props, "diar_latency", obs_module_text("DiarLatency"),
-			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+		obs_properties_t *g = obs_properties_create();
+		obs_property_t *source_list;
+
+		/* A dropdown, not a text field: OBS fires update on every keystroke of
+		 * a text property, and creating a source per character litters the
+		 * scene. */
+		source_list = obs_properties_add_list(g, "caption_text_source",
+						      obs_module_text("CaptionTextSource"),
+						      OBS_COMBO_TYPE_LIST,
+						      OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(source_list, obs_module_text("AutoCreateText"), "");
+		obs_enum_sources(enum_text_sources, source_list);
+
+		obs_properties_add_text(g, "language", obs_module_text("Language"),
+					OBS_TEXT_DEFAULT);
+		obs_properties_add_int_slider(g, "caption_lines", obs_module_text("CaptionLines"),
+					      1, 5, 1);
+		obs_properties_add_int_slider(g, "max_segment_seconds",
+					      obs_module_text("MaxSegment"), 2, 30, 1);
+		obs_properties_add_path(g, "vad_path", obs_module_text("VadPath"),
+					OBS_PATH_FILE, obs_module_text("ModelFilter"), NULL);
+		obs_properties_add_group(props, "group_caption", obs_module_text("GroupCaption"),
+					 OBS_GROUP_NORMAL, g);
+	}
+
+	/* Speaker labels ------------------------------------------------------- */
+	{
+		obs_properties_t *g = obs_properties_create();
+		obs_property_t *labels, *diar, *speaker, *threshold, *latency;
+		bool on = f ? f->labels_enabled != 0 : false;
+
+		labels = obs_properties_add_bool(g, "labels_enabled",
+						 obs_module_text("LabelsEnabled"));
+		obs_property_set_modified_callback(labels, labels_modified);
+
+		diar = obs_properties_add_path(g, "diar_path", obs_module_text("DiarPath"),
+					       OBS_PATH_FILE, obs_module_text("ModelFilter"),
+					       NULL);
+		speaker = obs_properties_add_path(g, "speaker_path",
+						  obs_module_text("SpeakerPath"), OBS_PATH_FILE,
+						  obs_module_text("ModelFilter"), NULL);
+		threshold = obs_properties_add_float_slider(
+			g, "speaker_threshold", obs_module_text("SpeakerThreshold"), 0.30, 0.95,
+			0.01);
+		latency = obs_properties_add_list(g, "diar_latency",
+						  obs_module_text("DiarLatency"),
+						  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 		obs_property_list_add_int(latency, obs_module_text("LatencyModel"), 0);
 		obs_property_list_add_int(latency, obs_module_text("LatencyLow"), 1);
 		obs_property_list_add_int(latency, obs_module_text("LatencyVeryLow"), 2);
 		obs_property_list_add_int(latency, obs_module_text("LatencyUltraLow"), 3);
-	}
-	obs_properties_add_path(props, "srt_path", obs_module_text("SrtPath"),
-				OBS_PATH_FILE_SAVE, obs_module_text("SrtFilter"), NULL);
-	obs_properties_add_float_slider(props, "srt_offset_s", obs_module_text("SrtOffset"),
-					-30.0, 30.0, 0.5);
 
-	obs_properties_add_text(props, "model_section", obs_module_text("ModelSection"),
-				OBS_TEXT_INFO);
-	{
-		obs_property_t *list = obs_properties_add_list(
-			props, "model_download", obs_module_text("ModelDownloadList"),
-			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		fill_model_list(list);
+		/* Disabled until the checkbox says otherwise, including on first open
+		 * (OBS does not run modified callbacks for initial display). */
+		obs_property_set_enabled(diar, on);
+		obs_property_set_enabled(speaker, on);
+		obs_property_set_enabled(threshold, on);
+		obs_property_set_enabled(latency, on);
+
+		fill_speaker_section(g, f);
+		obs_properties_add_group(props, "group_labels", obs_module_text("GroupLabels"),
+					 OBS_GROUP_NORMAL, g);
 	}
-	obs_properties_add_button2(props, "model_refresh", obs_module_text("ModelRefresh"),
-				   model_refresh_clicked, f);
-	obs_properties_add_button2(props, "model_download_btn",
-				   obs_module_text("ModelDownloadButton"),
-				   model_download_clicked, f);
-	obs_properties_add_button2(props, "model_cancel_btn",
-				   obs_module_text("ModelCancelButton"), model_cancel_clicked, f);
-	obs_properties_add_button2(props, "model_use_btn", obs_module_text("ModelUseButton"),
-				   model_use_clicked, f);
+
+	/* Subtitles ------------------------------------------------------------ */
 	{
+		obs_properties_t *g = obs_properties_create();
+
+		obs_properties_add_path(g, "srt_path", obs_module_text("SrtPath"),
+					OBS_PATH_FILE_SAVE, obs_module_text("SrtFilter"),
+					NULL);
+		obs_properties_add_float_slider(g, "srt_offset_s",
+						obs_module_text("SrtOffset"), -30.0, 30.0, 0.5);
+		obs_properties_add_group(props, "group_subtitles",
+					 obs_module_text("GroupSubtitles"), OBS_GROUP_NORMAL, g);
+	}
+
+	/* Model manager -------------------------------------------------------- */
+	{
+		obs_properties_t *g = obs_properties_create();
+		obs_property_t *list, *refresh, *download, *cancel, *use;
+		pc_download *dl = pc_models_active();
+		bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
+		const char *selected = (f && f->settings)
+					       ? obs_data_get_string(f->settings, "model_download")
+					       : "";
+		const pc_model_entry *entry = find_model(selected);
+		bool present = selected && *selected &&
+			       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
+
+		list = obs_properties_add_list(g, "model_download",
+					       obs_module_text("ModelDownloadList"),
+					       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		fill_model_list(list);
+
+		refresh = obs_properties_add_button2(g, "model_refresh",
+						     obs_module_text("ModelRefresh"),
+						     model_refresh_clicked, f);
+		download = obs_properties_add_button2(g, "model_download_btn",
+						      obs_module_text("ModelDownloadButton"),
+						      model_download_clicked, f);
+		cancel = obs_properties_add_button2(g, "model_cancel_btn",
+						    obs_module_text("ModelCancelButton"),
+						    model_cancel_clicked, f);
+		use = obs_properties_add_button2(g, "model_use_btn",
+						 obs_module_text("ModelUseButton"),
+						 model_use_clicked, f);
+
+		obs_property_set_enabled(refresh, true);
+		obs_property_set_enabled(cancel, downloading);
+		obs_property_set_enabled(use, present);
+		obs_property_set_enabled(download, entry && !present);
+
+		obs_properties_add_group(props, "group_models", obs_module_text("GroupModels"),
+					 OBS_GROUP_NORMAL, g);
+	}
+
+	/* Status --------------------------------------------------------------- */
+	{
+		obs_properties_t *g = obs_properties_create();
 		char dir[512];
+		char line[600];
+
+		capture_status_text(f, line, sizeof(line));
+		obs_properties_add_text(g, "capture_state", line, OBS_TEXT_INFO);
+		obs_properties_add_text(g, "status",
+					(f && f->worker) ? pc_worker_status(f->worker)
+							 : obs_module_text("StatusIdle"),
+					OBS_TEXT_INFO);
+
+		download_status_text(buf, sizeof(buf));
+		obs_properties_add_text(g, "download_status", buf, OBS_TEXT_INFO);
+
 		pc_models_dir(dir, sizeof(dir));
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("ModelDirectory"), dir);
-		obs_properties_add_text(props, "model_dir", buf, OBS_TEXT_INFO);
-	}
-	{
-		char status[600];
-		download_status_text(status, sizeof(status));
-		obs_properties_add_text(props, "download_status", status, OBS_TEXT_INFO);
+		obs_properties_add_text(g, "model_dir", buf, OBS_TEXT_INFO);
+
+		obs_properties_add_group(props, "group_status", obs_module_text("GroupStatus"),
+					 OBS_GROUP_NORMAL, g);
 	}
 
-	fill_speaker_section(props, f);
-
-	if (f) {
-		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),
-			 (f->source_name && *f->source_name) ? f->source_name : "?");
-		obs_properties_add_text(props, "attached_source", buf, OBS_TEXT_INFO);
-	}
-
-	obs_properties_add_text(props, "status",
-				(f && f->worker) ? pc_worker_status(f->worker)
-						 : obs_module_text("StatusIdle"),
-				OBS_TEXT_INFO);
 	return props;
 }
 

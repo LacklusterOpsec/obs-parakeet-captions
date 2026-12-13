@@ -478,12 +478,10 @@ static void transcribe_segment(pc_worker *w)
 						 * back to an unlabelled plain transcription. */
 						if (emitted > 0) {
 							w->transcribed++;
-							set_status(w,
-								   "labels (%d speaker%s, last %.2f, abi %d)",
+							set_status(w, "labels (%d speaker%s, last %.2f)",
 								   w->speakers_seen,
 								   w->speakers_seen == 1 ? "" : "s",
-								   w->last_identity_score,
-								   pc_pk_abi(w->pk));
+								   w->last_identity_score);
 						}
 						w->seg_len = 0;
 						return;
@@ -508,8 +506,7 @@ static void transcribe_segment(pc_worker *w)
 			publish(w);
 			PC_LOG_INFO("worker: transcribed %.2fs -> %s", (double)w->seg_len / TARGET_RATE, text);
 		}
-		set_status(w, "listening (abi %d, %llu lines)", pc_pk_abi(w->pk),
-			   (unsigned long long)w->transcribed);
+		set_status(w, "listening (%llu lines)", (unsigned long long)w->transcribed);
 	} else {
 		set_status(w, "%s", err);
 		PC_LOG_INFO("worker: %s", err);
@@ -916,13 +913,13 @@ static DWORD WINAPI worker_main(LPVOID param)
 		return 0;
 	}
 
-	set_status(w, "model loaded (abi %d)", pc_pk_abi(w->pk));
+	set_status(w, "model loaded");
 	PC_LOG_INFO("worker: model loaded (abi %d, %s)", pc_pk_abi(w->pk), w->model);
 
 	w->stream = pc_pk_stream_open(w->pk, w->language);
 	w->streaming = w->stream != NULL;
 	if (w->streaming) {
-		set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
+		set_status(w, "streaming");
 		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
 	} else {
 		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
@@ -945,7 +942,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 		if (w->sas) {
 			w->sas_mode = 1;
 			pc_roll_init(&w->sas_ring, (size_t)VAD_WINDOW_SECONDS * TARGET_RATE);
-			set_status(w, "speaker-attributed streaming (abi %d)", pc_pk_abi(w->pk));
+			set_status(w, "speaker-attributed streaming");
 			PC_LOG_INFO("worker: speaker-attributed streaming opened (latency %d)",
 				    w->diar_latency);
 		} else {
@@ -1071,10 +1068,10 @@ static DWORD WINAPI worker_main(LPVOID param)
 						       utts[i].start, utts[i].end, pcm, frames);
 				}
 				if (w->identity && n > 0)
-					set_status(w, "labels (%d speaker%s, last %.2f, abi %d)",
+					set_status(w, "labels (%d speaker%s, last %.2f)",
 						   w->speakers_seen,
 						   w->speakers_seen == 1 ? "" : "s",
-						   w->last_identity_score, pc_pk_abi(w->pk));
+						   w->last_identity_score);
 			} else {
 				set_status(w, "%s", err);
 			}

@@ -272,7 +272,29 @@ locale data, and the complete runtime under
 by `cublasLt64_13.dll`). Extract it into the OBS installation root; no models
 are included.
 
+## Settings pane
+
+The filter's properties are grouped by purpose: **Model**, **Captioning**,
+**Speaker labels**, **Subtitles**, **Model manager** and **Status**.
+
+- Speaker-label fields (diarization model, speaker encoder, threshold, latency)
+  are disabled until **Speaker labels** is ticked, and say they are optional.
+- Sliders state their range in the label ("Caption lines (1-5)", "SRT offset
+  (seconds, -30 to 30)").
+- Optional paths say so: leaving **parakeet.dll** blank uses the bundled
+  runtime, and the VAD, diarization and speaker encoder fields fall back to the
+  bundle's components.
+- **Status** shows whether captions are being captured and from which source,
+  the worker's state, download progress while a transfer runs, and the model
+  folder. Internal ABI versions are not shown; they are written to the OBS log.
+- **Model manager** enables its buttons only when they apply: Cancel while a
+  transfer runs, Use when the selection is on disk, Download otherwise.
+- Known limitation: native `obs_properties` stacks buttons vertically, so the
+  model-manager actions cannot be laid out in one row.
+
 ## Troubleshooting
+
+
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
