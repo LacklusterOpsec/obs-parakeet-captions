@@ -24,6 +24,8 @@
 #include "attrib-parse.h"
 #include "rolling-audio.h"
 #include "speaker-map.h"
+#include "speaker-bank.h"
+#include "model-store.h"
 #include "srt-writer.h"
 #include "parakeet-common.h"
 
@@ -32,6 +34,7 @@
 #define SEGMENT_MAX (TARGET_RATE * 30)
 #define VAD_WINDOW_SECONDS 30
 #define DIA_CONTEXT_SECONDS 15  /* diarization needs more than one caption line */
+#define MIN_EMBED_SECONDS 1.0f /* shorter utterances embed too noisily to enrol */
 #define MIN_SPEECH_SAMPLES (TARGET_RATE / 5)   /* 200 ms */
 #define END_SILENCE_SAMPLES (TARGET_RATE * 2 / 5) /* 400 ms */
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
@@ -85,8 +88,18 @@ struct pc_worker {
 
 	/* speaker labels (diarization) */
 	char diar_path[512];
+	char speaker_path[512];
+	float speaker_threshold;
 	int labels_enabled;
 	int diar_latency;
+	pc_pk_speaker *speaker;
+	pc_speaker_bank bank;
+	int identity;
+	int index_bind[16]; /* model speaker index -> bank entry, learned on matches */
+	char bank_path[600];
+	float last_identity_score;
+	pc_roll sas_ring;   /* recent audio for streaming utterance embeddings */
+	float *utt_buf;     /* per-utterance PCM slice handed to the encoder */
 	pc_pk_diar *diar;
 	pc_roll diar_ring;  /* recent audio for segmented diarization context */
 	float *diar_buf;    /* slice of diar_ring handed to the model */
@@ -183,9 +196,38 @@ static void speaker_label(pc_worker *w, int index, char *out, size_t len)
 /* One attributed utterance: prefixed with its label when labels are active,
  * extended into the previous line when it is the same speaker continuing
  * within 1.5 s, and written to the SRT with the same text as the caption. */
-static void emit_utterance(pc_worker *w, const char *text, int speaker, double start, double end)
+/* Copies an utterance's PCM out of a buffer holding [window_start, ...) into
+ * utt_buf, so the encoder sees exactly that voice and nothing before it. */
+static const float *slice_utterance(pc_worker *w, const float *window, double window_start,
+				    double start, double stop, size_t *frames)
 {
-	char label[32];
+	uint64_t a, b, cap;
+
+	if (!w->identity || !w->utt_buf || !window) {
+		*frames = 0;
+		return NULL;
+	}
+
+	a = (uint64_t)llround((start - window_start) * TARGET_RATE);
+	b = (uint64_t)llround((stop - window_start) * TARGET_RATE);
+	cap = (uint64_t)DIA_CONTEXT_SECONDS * TARGET_RATE;
+
+	if (b > cap)
+		b = cap;
+	if (b <= a) {
+		*frames = 0;
+		return NULL;
+	}
+
+	*frames = (size_t)(b - a);
+	memcpy(w->utt_buf, window + a, *frames * sizeof(float));
+	return w->utt_buf;
+}
+
+static void emit_utterance(pc_worker *w, const char *text, int speaker, double start, double end,
+			   const float *pcm, size_t frames)
+{
+	char label[PC_SPEAKER_NAME_LEN];
 	char line[LINE_LEN];
 
 	if (!text || !*text)
@@ -195,12 +237,53 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 	if (w->labels_enabled && w->diar && speaker >= 0) {
 		int before = w->speakers_seen;
 
-		/* Resolve the label even for the first speaker: the map is what tells
-		 * us a second voice exists, since the attributed stream reports
-		 * indices per utterance rather than a speaker count. */
-		speaker_label(w, speaker, label, sizeof(label));
-		if (w->labels.count > w->speakers_seen)
-			w->speakers_seen = w->labels.count;
+		/* Identity first: the label follows the voice, not the index the model
+		 * happened to assign in this call. */
+		if (w->identity) {
+			float seconds = pcm && frames ? (float)frames / TARGET_RATE : 0.0f;
+
+			/* Short utterances carry too little voice to enrol from; they
+			 * borrow the binding learned from a longer one instead. */
+			if (pcm && seconds >= MIN_EMBED_SECONDS) {
+				float emb[PC_SPEAKER_DIM_MAX];
+				char emb_err[256];
+				int dim = pc_pk_speaker_embed(w->speaker, pcm, frames, emb,
+							      PC_SPEAKER_DIM_MAX, emb_err,
+							      sizeof(emb_err));
+
+				if (dim > 0) {
+					float score = 0.0f;
+					int created = 0;
+					int idx = pc_bank_identify(&w->bank, emb, dim,
+								   w->speaker_threshold, &score,
+								   &created);
+
+					if (idx >= 0) {
+						w->last_identity_score = score;
+						snprintf(label, sizeof(label), "%s",
+							 w->bank.entries[idx].name);
+						w->speakers_seen = w->bank.count;
+						if (speaker >= 0 && speaker < 16)
+							w->index_bind[speaker] = idx;
+						if (created)
+							PC_LOG_INFO("worker: enrolled %s (score %.2f, %.2fs)",
+								    label, score, seconds);
+					}
+				} else {
+					PC_LOG_INFO("worker: embedding failed: %s", emb_err);
+				}
+			}
+
+			if (!label[0] && speaker >= 0 && speaker < 16 &&
+			    w->index_bind[speaker] >= 0 &&
+			    w->index_bind[speaker] < w->bank.count) {
+				snprintf(label, sizeof(label), "%s",
+					 w->bank.entries[w->index_bind[speaker]].name);
+				w->speakers_seen = w->bank.count;
+			}
+		}
+		if (!label[0])
+			speaker_label(w, speaker, label, sizeof(label));
 		if (w->speakers_seen < 2) {
 			label[0] = '\0';
 			set_status(w, "labels off: single speaker");
@@ -235,6 +318,72 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 	if (w->srt)
 		pc_srt_add(w->srt, start, end, line);
 	publish(w);
+}
+
+/* Opens the speaker encoder and loads the persisted bank. Failure is not fatal:
+ * labels fall back to the diarization index, and the status says so. */
+static void identity_open(pc_worker *w)
+{
+	char err[256] = {0};
+	char dir[512];
+	const char *family, *identity;
+
+	if (!w->labels_enabled)
+		return;
+
+	if (w->speaker_path[0])
+		w->speaker = pc_pk_speaker_open(w->library, w->speaker_path, NULL, err, sizeof(err));
+	else
+		w->speaker = pc_pk_speaker_open(w->library, w->model, "voice", err, sizeof(err));
+
+	if (!w->speaker) {
+		PC_LOG_INFO("worker: labels in index mode (no speaker encoder: %s)",
+			    err[0] ? err : "none configured");
+		set_status(w, "labels: index mode");
+		return;
+	}
+
+	family = pc_pk_speaker_family(w->speaker);
+	identity = pc_pk_speaker_identity(w->speaker);
+	pc_bank_init(&w->bank);
+	pc_config_dir(dir, sizeof(dir));
+	snprintf(w->bank_path, sizeof(w->bank_path), "%s\\speakers.json", dir);
+
+	{
+		int loaded = pc_bank_load(&w->bank, w->bank_path, family, identity, err, sizeof(err));
+
+		if (loaded < 0) {
+			/* First run: give the bank the fingerprint it will be saved
+			 * with, otherwise the file would be written untagged. */
+			snprintf(w->bank.family, sizeof(w->bank.family), "%s", family);
+			snprintf(w->bank.identity, sizeof(w->bank.identity), "%s", identity);
+			PC_LOG_INFO("worker: no saved speaker bank (%s)", w->bank_path);
+		} else if (loaded == 1) {
+			PC_LOG_INFO("worker: speaker bank warning: %s", err);
+		} else {
+			PC_LOG_INFO("worker: speaker bank loaded (%d voices, %s)", w->bank.count,
+				    family);
+		}
+	}
+
+	w->utt_buf = malloc((size_t)DIA_CONTEXT_SECONDS * TARGET_RATE * sizeof(float));
+	if (!w->utt_buf) {
+		PC_LOG_INFO("worker: out of memory for the identity buffer; index mode");
+		pc_pk_speaker_close(w->speaker);
+		w->speaker = NULL;
+		set_status(w, "labels: index mode (out of memory)");
+		return;
+	}
+
+	{
+		int i;
+		for (i = 0; i < 16; ++i)
+			w->index_bind[i] = -1;
+	}
+	w->identity = 1;
+	PC_LOG_INFO("worker: speaker identity active (%s, threshold %.2f)",
+		    family[0] ? family : "encoder", w->speaker_threshold);
+	set_status(w, "labels: voice identity");
 }
 
 static void diar_open(pc_worker *w)
@@ -315,8 +464,16 @@ static void transcribe_segment(pc_worker *w)
 							 * captioned, or the context duplicates every line. */
 							if (start < w->covered_until - 0.05)
 								continue;
-							emit_utterance(w, utts[i].text,
-								       utts[i].speaker, start, stop);
+							{
+								size_t frames = 0;
+								const float *pcm = slice_utterance(
+									w, w->diar_buf, window_start,
+									start, stop, &frames);
+
+								emit_utterance(w, utts[i].text,
+									       utts[i].speaker, start,
+									       stop, pcm, frames);
+							}
 							if (stop > w->covered_until)
 								w->covered_until = stop;
 							emitted++;
@@ -775,6 +932,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 	}
 
 	diar_open(w);
+	identity_open(w);
 
 	/* A streaming model gets attribution from the SAS stream, which replaces
 	 * the EOU session because labels must advance with the words. A segmented
@@ -789,6 +947,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 		w->sas = pc_pk_sas_open(w->pk, w->diar, w->diar_latency, err, sizeof(err));
 		if (w->sas) {
 			w->sas_mode = 1;
+			pc_roll_init(&w->sas_ring, (size_t)VAD_WINDOW_SECONDS * TARGET_RATE);
 			set_status(w, "speaker-attributed streaming (abi %d)", pc_pk_abi(w->pk));
 			PC_LOG_INFO("worker: speaker-attributed streaming opened (latency %d)",
 				    w->diar_latency);
@@ -882,6 +1041,9 @@ static DWORD WINAPI worker_main(LPVOID param)
 		if (w->sas_mode) {
 			char err[256] = {0};
 
+			if (w->sas_ring.data)
+				pc_roll_append(&w->sas_ring, (const float *)planes[0], out_frames);
+
 			if (pc_pk_sas_feed(w->sas, (const float *)planes[0], out_frames, 0,
 					   w->json, sizeof(w->json), err, sizeof(err)) == 0) {
 				pc_utterance utts[16];
@@ -893,9 +1055,24 @@ static DWORD WINAPI worker_main(LPVOID param)
 				 * not the number of voices observed, so the label gate uses
 				 * the distinct indices actually seen. */
 				(void)speakers;
-				for (i = 0; i < n; ++i)
+				for (i = 0; i < n; ++i) {
+					size_t frames = 0;
+					const float *pcm = NULL;
+
+					if (w->identity && w->utt_buf) {
+						uint64_t a = (uint64_t)llround(utts[i].start *
+									      TARGET_RATE);
+						uint64_t b = (uint64_t)llround(utts[i].end *
+									      TARGET_RATE);
+
+						frames = pc_roll_slice(
+							&w->sas_ring, a, b, w->utt_buf,
+							(size_t)DIA_CONTEXT_SECONDS * TARGET_RATE);
+						pcm = frames ? w->utt_buf : NULL;
+					}
 					emit_utterance(w, utts[i].text, utts[i].speaker,
-						       utts[i].start, utts[i].end);
+						       utts[i].start, utts[i].end, pcm, frames);
+				}
 			} else {
 				set_status(w, "%s", err);
 			}
@@ -955,9 +1132,22 @@ static DWORD WINAPI worker_main(LPVOID param)
 			int i;
 
 			(void)speakers;
-			for (i = 0; i < n; ++i)
+			for (i = 0; i < n; ++i) {
+				size_t frames = 0;
+				const float *pcm = NULL;
+
+				if (w->identity && w->utt_buf) {
+					uint64_t a = (uint64_t)llround(utts[i].start * TARGET_RATE);
+					uint64_t b = (uint64_t)llround(utts[i].end * TARGET_RATE);
+
+					frames = pc_roll_slice(&w->sas_ring, a, b, w->utt_buf,
+							       (size_t)DIA_CONTEXT_SECONDS *
+								       TARGET_RATE);
+					pcm = frames ? w->utt_buf : NULL;
+				}
 				emit_utterance(w, utts[i].text, utts[i].speaker, utts[i].start,
-					       utts[i].end);
+					       utts[i].end, pcm, frames);
+			}
 		}
 		pc_pk_sas_close(w->sas);
 		w->sas = NULL;
@@ -989,6 +1179,13 @@ static DWORD WINAPI worker_main(LPVOID param)
 		pc_pk_diar_close(w->diar);
 		w->diar = NULL;
 	}
+	if (w->identity) {
+		if (pc_bank_save(&w->bank, w->bank_path) == 0)
+			PC_LOG_INFO("worker: speaker bank saved (%d voices)", w->bank.count);
+		pc_pk_speaker_close(w->speaker);
+		w->speaker = NULL;
+	}
+	pc_roll_free(&w->sas_ring);
 	pc_roll_free(&w->diar_ring);
 	free(w->diar_buf);
 	w->diar_buf = NULL;
@@ -1032,6 +1229,9 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	snprintf(w->vad_path, sizeof(w->vad_path), "%s", config->vad_path ? config->vad_path : "");
 	snprintf(w->diar_path, sizeof(w->diar_path), "%s",
 		 config->diar_path ? config->diar_path : "");
+	snprintf(w->speaker_path, sizeof(w->speaker_path), "%s",
+		 config->speaker_path ? config->speaker_path : "");
+	w->speaker_threshold = config->speaker_threshold > 0.0f ? config->speaker_threshold : 0.70f;
 	w->labels_enabled = config->labels_enabled;
 	w->diar_latency = config->diar_latency;
 	w->srt_offset = config->srt_offset_s;
@@ -1070,6 +1270,7 @@ void pc_worker_stop(pc_worker *w)
 	free(w->in_buf);
 	free(w->segment);
 	free(w->diar_buf);
+	free(w->utt_buf);
 	free(w);
 }
 

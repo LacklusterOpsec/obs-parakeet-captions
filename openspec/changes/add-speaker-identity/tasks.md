@@ -21,20 +21,20 @@
 
 ## 3. Worker integration
 
-- [ ] 3.1 Resolve the encoder (`speaker_path` → bundle `voice` → none) and log
+- [x] 3.1 Resolve the encoder (`speaker_path` → bundle `voice` → none) and log
   which source is in use
-- [ ] 3.2 Segmented path: slice each utterance's PCM and identify it, verified
+- [x] 3.2 Segmented path: slice each utterance's PCM and identify it, verified
   on the two-voice clip
 - [ ] 3.3 Streaming path: keep a rolling buffer for SAS utterances and identify
   them, verified on the same clip
-- [ ] 3.4 Fall back to index labelling when no encoder is available, and report
+- [x] 3.4 Fall back to index labelling when no encoder is available, and report
   `labels: index mode` in the status
 
 ## 4. Properties and persistence
 
 - [ ] 4.1 Add `speaker_path` and `speaker_threshold` properties, and verify they
   persist and are reported
-- [ ] 4.2 Load the bank at worker start and save it on stop, verified across an
+- [x] 4.2 Load the bank at worker start and save it on stop, verified across an
   OBS restart
 - [ ] 4.3 Report the last match score in the status, verified by reading it
   while a known voice is matching

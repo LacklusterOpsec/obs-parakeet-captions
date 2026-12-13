@@ -15,11 +15,13 @@ typedef struct {
 	const char *component;
 	const char *vad_path;   /* explicit VAD model, or NULL/"" to use the bundle */
 	const char *diar_path;  /* explicit diarization model, or NULL/"" */
+	const char *speaker_path; /* explicit speaker encoder, or NULL/"" for the bundle */
 	int lines;
 	int max_segment_seconds;
 	double srt_offset_s;
 	int labels_enabled;
 	int diar_latency; /* 0 model, 1 low, 2 very low, 3 ultra low */
+	float speaker_threshold;
 } pc_worker_config;
 
 /* Starts the transcription worker: drains the ring, resamples to 16 kHz,

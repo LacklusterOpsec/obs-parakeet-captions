@@ -7,6 +7,9 @@
 /* Per-user model directory:
  * %APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\models */
 void pc_models_dir(char *out, size_t len);
+
+/* %APPDATA%\obs-studio\plugin_config\obs-parakeet-captions */
+void pc_config_dir(char *out, size_t len);
 int pc_model_path(const char *filename, char *out, size_t len);
 
 /* Licence and attribution label for a published file, from the repository's

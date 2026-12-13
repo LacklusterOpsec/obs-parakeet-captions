@@ -43,6 +43,8 @@ struct caption_filter {
 	char component[64];
 	char vad_path[512];
 	char diar_path[512];
+	char speaker_path[512];
+	float speaker_threshold;
 	int labels_enabled;
 	int diar_latency;
 	char default_lib[600];
@@ -74,6 +76,8 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "model_download", "");
 	obs_data_set_default_string(settings, "vad_path", "");
 	obs_data_set_default_string(settings, "diar_path", "");
+	obs_data_set_default_string(settings, "speaker_path", "");
+	obs_data_set_default_double(settings, "speaker_threshold", 0.70);
 	obs_data_set_default_bool(settings, "labels_enabled", false);
 	obs_data_set_default_int(settings, "diar_latency", 2); /* very low */
 	obs_data_set_default_double(settings, "srt_offset_s", 0.0);
@@ -134,6 +138,8 @@ static void filter_start_worker(struct caption_filter *f)
 		config.component = f->component;
 		config.vad_path = f->vad_path;
 		config.diar_path = f->diar_path;
+		config.speaker_path = f->speaker_path;
+		config.speaker_threshold = f->speaker_threshold;
 		config.lines = f->caption_lines;
 		config.max_segment_seconds = f->max_segment_seconds;
 		config.srt_offset_s = f->srt_offset_s;
@@ -205,6 +211,9 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	snprintf(f->vad_path, sizeof(f->vad_path), "%s", stored ? stored : "");
 	stored = obs_data_get_string(settings, "diar_path");
 	snprintf(f->diar_path, sizeof(f->diar_path), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "speaker_path");
+	snprintf(f->speaker_path, sizeof(f->speaker_path), "%s", stored ? stored : "");
+	f->speaker_threshold = (float)obs_data_get_double(settings, "speaker_threshold");
 	f->labels_enabled = obs_data_get_bool(settings, "labels_enabled");
 	f->diar_latency = (int)obs_data_get_int(settings, "diar_latency");
 
@@ -369,6 +378,15 @@ static void filter_update(void *data, obs_data_t *settings)
 	name = obs_data_get_string(settings, "diar_path");
 	restart = restart || strcmp(f->diar_path, name ? name : "") != 0;
 	snprintf(f->diar_path, sizeof(f->diar_path), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "speaker_path");
+	restart = restart || strcmp(f->speaker_path, name ? name : "") != 0;
+	snprintf(f->speaker_path, sizeof(f->speaker_path), "%s", name ? name : "");
+	{
+		float threshold = (float)obs_data_get_double(settings, "speaker_threshold");
+		restart = restart || threshold != f->speaker_threshold;
+		f->speaker_threshold = threshold;
+	}
 
 	{
 		int labels = obs_data_get_bool(settings, "labels_enabled") ? 1 : 0;
@@ -721,6 +739,10 @@ static obs_properties_t *filter_get_properties(void *data)
 	obs_properties_add_bool(props, "labels_enabled", obs_module_text("LabelsEnabled"));
 	obs_properties_add_path(props, "diar_path", obs_module_text("DiarPath"), OBS_PATH_FILE,
 				obs_module_text("ModelFilter"), NULL);
+	obs_properties_add_path(props, "speaker_path", obs_module_text("SpeakerPath"),
+				OBS_PATH_FILE, obs_module_text("ModelFilter"), NULL);
+	obs_properties_add_float_slider(props, "speaker_threshold",
+					obs_module_text("SpeakerThreshold"), 0.30, 0.95, 0.01);
 	{
 		obs_property_t *latency = obs_properties_add_list(
 			props, "diar_latency", obs_module_text("DiarLatency"),

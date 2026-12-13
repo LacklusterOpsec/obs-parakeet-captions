@@ -15,6 +15,22 @@
 
 #define PLUGIN_CONFIG_DIR "obs-studio\\plugin_config\\obs-parakeet-captions"
 
+void pc_config_dir(char *out, size_t len)
+{
+	char base[MAX_PATH] = {0};
+	DWORD got = GetEnvironmentVariableA("APPDATA", base, (DWORD)sizeof(base));
+
+	if (got == 0 || got >= sizeof(base)) {
+		if (FAILED(SHGetFolderPathA(NULL, CSIDL_APPDATA, NULL, 0, base)))
+			base[0] = '\0';
+	}
+	if (!base[0]) {
+		snprintf(out, len, ".");
+		return;
+	}
+	snprintf(out, len, "%s\\%s", base, PLUGIN_CONFIG_DIR);
+}
+
 void pc_models_dir(char *out, size_t len)
 {
 	char base[MAX_PATH] = {0};
