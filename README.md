@@ -218,12 +218,13 @@ Planning and progress live in `openspec/`:
 ```powershell
 openspec list                     # active changes and task progress
 openspec view                     # dashboard
-openspec instructions apply --change add-obs-caption-plugin --json
+openspec instructions apply --change add-vad-and-speaker-labels --json
 ```
 
-The change `add-obs-caption-plugin` holds the proposal, three capability specs,
-the design and the task breakdown. Implement by working through `tasks.md` and
-ticking boxes.
+Capabilities live under `openspec/specs/`: `caption-capture`, `caption-display`,
+`caption-transcription`, `bundled-runtime` and `model-catalog`. Completed changes
+move to `openspec/changes/archive/`; `add-vad-and-speaker-labels` is the active
+one.
 
 ## Layout
 
