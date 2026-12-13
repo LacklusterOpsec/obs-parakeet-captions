@@ -21,12 +21,15 @@
 
 #include "caption-text.h"
 #include "parakeet-api.h"
+#include "attrib-parse.h"
+#include "rolling-audio.h"
 #include "srt-writer.h"
 #include "parakeet-common.h"
 
 #define TARGET_RATE 16000
 #define READ_CHUNK 4096
 #define SEGMENT_MAX (TARGET_RATE * 30)
+#define VAD_WINDOW_SECONDS 30
 #define MIN_SPEECH_SAMPLES (TARGET_RATE / 5)   /* 200 ms */
 #define END_SILENCE_SAMPLES (TARGET_RATE * 2 / 5) /* 400 ms */
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
@@ -69,6 +72,27 @@ struct pc_worker {
 
 	char lines[LINE_COUNT][LINE_LEN];
 	int line_count;
+
+	/* VAD-driven segmentation */
+	char vad_path[512];
+	char vad_source[160];
+	pc_pk_vad *vad;
+	pc_roll vad_ring;   /* last 30 s of resampled audio, absolute indexing */
+	double vad_start;   /* pending region start in seconds, -1 when none */
+	int vad_used;       /* 0 = energy gate */
+
+	/* speaker labels (diarization) */
+	char diar_path[512];
+	int labels_enabled;
+	int diar_latency;
+	pc_pk_diar *diar;
+	pc_pk_sas *sas;
+	int sas_mode;
+	int speakers_seen;
+	int label_for[16];
+	int label_count;
+	char last_label[32];
+	double last_label_end;
 
 	/* streaming (cache-aware EOU) state */
 	pc_pk_stream *stream;
@@ -233,6 +257,132 @@ static void feed(pc_worker *w, const float *data, size_t n)
 			w->silence = 0;
 		}
 		off += take;
+	}
+}
+
+/* ------------------------------------------------------------------------- */
+/* VAD-driven segmentation                                                    */
+/* ------------------------------------------------------------------------- */
+
+/* Keeps the last VAD_WINDOW_SECONDS of resampled audio. Events arrive late and
+ * may point at audio already delivered, so segmentation reads from here rather
+ * than from "now". */
+static void transcribe_region(pc_worker *w, uint64_t start, uint64_t end)
+{
+	uint64_t base = pc_roll_base(&w->vad_ring);
+	size_t n;
+
+	if (end <= start)
+		return;
+	if (start < base)
+		start = base;
+
+	n = pc_roll_slice(&w->vad_ring, start, end, w->segment, w->seg_cap);
+	if (!n)
+		return;
+
+	w->seg_len = n;
+	w->seg_start_s = (double)start / TARGET_RATE;
+	transcribe_segment(w);
+	w->seg_len = 0;
+}
+
+/* A region between VAD start and end events. Short blips are dropped; long
+ * turns are cut at the configured maximum so captions keep moving. */
+static void vad_emit(pc_worker *w, double start_s, double end_s)
+{
+	uint64_t start = (uint64_t)llround(start_s * TARGET_RATE);
+	uint64_t end = (uint64_t)llround(end_s * TARGET_RATE);
+	uint64_t max = (uint64_t)w->segment_max;
+
+	if (end <= start)
+		return;
+	if (end - start < MIN_SPEECH_SAMPLES) {
+		PC_LOG_INFO("worker: VAD dropped a %.0f ms region (minimum is %d ms)",
+			    1000.0 * (end_s - start_s), (int)(MIN_SPEECH_SAMPLES * 1000 / TARGET_RATE));
+		return;
+	}
+
+	while (end - start > max) {
+		transcribe_region(w, start, start + max);
+		start += max;
+	}
+	transcribe_region(w, start, end);
+}
+
+static void vad_open(pc_worker *w)
+{
+	char err[256] = {0};
+
+	if (w->vad_path[0]) {
+		snprintf(w->vad_source, sizeof(w->vad_source), "explicit %s", w->vad_path);
+		w->vad = pc_pk_vad_open(w->library, w->vad_path, NULL, err, sizeof(err));
+	} else {
+		/* A plain ASR model has no `vad` component; the open fails cleanly and
+		 * the gas stays on the energy gate. */
+		snprintf(w->vad_source, sizeof(w->vad_source), "bundle component 'vad'");
+		w->vad = pc_pk_vad_open(w->library, w->model, "vad", err, sizeof(err));
+	}
+
+	if (!w->vad) {
+		PC_LOG_INFO("worker: VAD unavailable (%s): %s; using the energy gate",
+			    w->vad_source, err[0] ? err : "no model");
+		set_status(w, "VAD unavailable; energy gate");
+		return;
+	}
+
+	if (pc_roll_init(&w->vad_ring, (size_t)VAD_WINDOW_SECONDS * TARGET_RATE) != 0) {
+		PC_LOG_INFO("worker: out of memory for the VAD window; energy gate");
+		pc_pk_vad_close(w->vad);
+		w->vad = NULL;
+		return;
+	}
+
+	w->vad_start = -1.0;
+	w->vad_used = 1;
+	PC_LOG_INFO("worker: VAD active (%s), %d s window", w->vad_source, VAD_WINDOW_SECONDS);
+	set_status(w, "VAD: %s", w->vad_source);
+}
+
+static void vad_process(pc_worker *w, const float *data, size_t n)
+{
+	char err[256];
+	pc_vad_event events[32];
+	double frame_sec = 0.0;
+	int count, i;
+
+	pc_roll_append(&w->vad_ring, data, n);
+
+	if (pc_pk_vad_feed(w->vad, data, n, w->json, sizeof(w->json), err, sizeof(err)) != 0) {
+		PC_LOG_INFO("worker: VAD feed failed: %s; using the energy gate from now on", err);
+		pc_pk_vad_close(w->vad);
+		w->vad = NULL;
+		pc_roll_free(&w->vad_ring);
+		set_status(w, "VAD failed; energy gate");
+		return;
+	}
+
+	count = pc_vad_parse(w->json, events, 32, &frame_sec);
+	for (i = 0; i < count; ++i) {
+		if (events[i].type == PC_VAD_START) {
+			w->vad_start = events[i].time;
+		} else if (events[i].type == PC_VAD_END) {
+			double start = w->vad_start >= 0.0 ? w->vad_start
+							   : events[i].time - 1.0;
+			vad_emit(w, start, events[i].time);
+			w->vad_start = -1.0;
+		}
+	}
+
+	/* Continuous speech without a pause: cut at the maximum length. */
+	if (w->vad_start >= 0.0) {
+		double now = (double)w->vad_ring.total / TARGET_RATE;
+		double max = (double)w->segment_max / TARGET_RATE;
+
+		if (now - w->vad_start >= max) {
+			vad_emit(w, w->vad_start, w->vad_start + max);
+			w->vad_start += max;
+		}
 	}
 }
 
@@ -459,6 +609,10 @@ static DWORD WINAPI worker_main(LPVOID param)
 		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
 	}
 
+	/* VAD only drives segmentation; the EOU stream already has boundaries. */
+	if (!w->streaming)
+		vad_open(w);
+
 	src.samples_per_sec = (uint32_t)w->source_rate;
 	src.format = AUDIO_FORMAT_FLOAT;
 	src.speakers = SPEAKERS_MONO;
@@ -561,7 +715,10 @@ static DWORD WINAPI worker_main(LPVOID param)
 				set_status(w, "%s", err);
 			}
 		} else {
-			feed(w, (const float *)planes[0], out_frames);
+			if (w->vad)
+				vad_process(w, (const float *)planes[0], out_frames);
+			else
+				feed(w, (const float *)planes[0], out_frames);
 		}
 	}
 
@@ -574,6 +731,15 @@ static DWORD WINAPI worker_main(LPVOID param)
 		}
 		pc_pk_stream_close(w->stream);
 		w->stream = NULL;
+	} else if (w->vad) {
+		/* Flush a turn still open when the filter is deactivated. */
+		double now = (double)w->vad_ring.total / TARGET_RATE;
+
+		if (w->vad_start >= 0.0)
+			vad_emit(w, w->vad_start, now > w->vad_start ? now : w->vad_start);
+		pc_pk_vad_close(w->vad);
+		w->vad = NULL;
+		pc_roll_free(&w->vad_ring);
 	} else if (w->seg_len >= MIN_SPEECH_SAMPLES) {
 		transcribe_segment(w);
 	}
@@ -581,16 +747,16 @@ static DWORD WINAPI worker_main(LPVOID param)
 	return 0;
 }
 
-pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_path,
-			   const char *model_path, const char *language, const char *text_name,
-			   int lines, int max_segment_seconds, const char *srt_path, double srt_offset_s,
-			   const char *component)
+pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_config *config)
 {
 	pc_worker *w = calloc(1, sizeof(*w));
+	int lines, max_segment_seconds;
 
-	if (!w)
+	if (!w || !config)
 		return NULL;
 
+	lines = config->lines;
+	max_segment_seconds = config->max_segment_seconds;
 	if (lines < 1)
 		lines = 1;
 	if (lines > LINE_COUNT)
@@ -604,13 +770,22 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const char *library_p
 
 	w->ring = ring;
 	w->source_rate = source_rate > 0 ? source_rate : 48000;
-	snprintf(w->library, sizeof(w->library), "%s", library_path ? library_path : "");
-	snprintf(w->model, sizeof(w->model), "%s", model_path ? model_path : "");
-	snprintf(w->component, sizeof(w->component), "%s", component ? component : "");
-	snprintf(w->language, sizeof(w->language), "%s", language ? language : "");
-	snprintf(w->text_name, sizeof(w->text_name), "%s", text_name ? text_name : "");
-	snprintf(w->srt_path, sizeof(w->srt_path), "%s", srt_path ? srt_path : "");
-	w->srt_offset = srt_offset_s;
+	snprintf(w->library, sizeof(w->library), "%s",
+		 config->library_path ? config->library_path : "");
+	snprintf(w->model, sizeof(w->model), "%s",
+		 config->model_path ? config->model_path : "");
+	snprintf(w->component, sizeof(w->component), "%s",
+		 config->component ? config->component : "");
+	snprintf(w->language, sizeof(w->language), "%s", config->language ? config->language : "");
+	snprintf(w->text_name, sizeof(w->text_name), "%s",
+		 config->text_name ? config->text_name : "");
+	snprintf(w->srt_path, sizeof(w->srt_path), "%s", config->srt_path ? config->srt_path : "");
+	snprintf(w->vad_path, sizeof(w->vad_path), "%s", config->vad_path ? config->vad_path : "");
+	snprintf(w->diar_path, sizeof(w->diar_path), "%s",
+		 config->diar_path ? config->diar_path : "");
+	w->labels_enabled = config->labels_enabled;
+	w->diar_latency = config->diar_latency;
+	w->srt_offset = config->srt_offset_s;
 	if (w->srt_path[0]) {
 		w->srt = pc_srt_open(w->srt_path, w->srt_offset);
 		if (w->srt)

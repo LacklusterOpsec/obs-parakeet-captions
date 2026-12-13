@@ -41,6 +41,10 @@ struct caption_filter {
 	char library_path[512];
 	char srt_path[512];
 	char component[64];
+	char vad_path[512];
+	char diar_path[512];
+	int labels_enabled;
+	int diar_latency;
 	char default_lib[600];
 	double srt_offset_s;
 	char language[64];
@@ -68,6 +72,10 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "srt_path", "");
 	obs_data_set_default_string(settings, "model_component", "");
 	obs_data_set_default_string(settings, "model_download", "");
+	obs_data_set_default_string(settings, "vad_path", "");
+	obs_data_set_default_string(settings, "diar_path", "");
+	obs_data_set_default_bool(settings, "labels_enabled", false);
+	obs_data_set_default_int(settings, "diar_latency", 2); /* very low */
 	obs_data_set_default_double(settings, "srt_offset_s", 0.0);
 }
 
@@ -115,9 +123,25 @@ static void filter_start_worker(struct caption_filter *f)
 		filter_resolve_text(f);
 
 	text_name = f->text_source ? obs_source_get_name(f->text_source) : f->text_name;
-	f->worker = pc_worker_start(f->ring, f->sample_rate, library, f->model_path, f->language,
-				    text_name, f->caption_lines, f->max_segment_seconds,
-				    f->srt_path, f->srt_offset_s, f->component);
+	{
+		pc_worker_config config = {0};
+
+		config.library_path = library;
+		config.model_path = f->model_path;
+		config.language = f->language;
+		config.text_name = text_name;
+		config.srt_path = f->srt_path;
+		config.component = f->component;
+		config.vad_path = f->vad_path;
+		config.diar_path = f->diar_path;
+		config.lines = f->caption_lines;
+		config.max_segment_seconds = f->max_segment_seconds;
+		config.srt_offset_s = f->srt_offset_s;
+		config.labels_enabled = f->labels_enabled;
+		config.diar_latency = f->diar_latency;
+
+		f->worker = pc_worker_start(f->ring, f->sample_rate, &config);
+	}
 	if (!f->worker)
 		PC_LOG_INFO("filter id=%s: could not start the transcription worker", f->id);
 	else
@@ -177,6 +201,12 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	f->srt_offset_s = obs_data_get_double(settings, "srt_offset_s");
 	stored = obs_data_get_string(settings, "model_component");
 	snprintf(f->component, sizeof(f->component), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "vad_path");
+	snprintf(f->vad_path, sizeof(f->vad_path), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "diar_path");
+	snprintf(f->diar_path, sizeof(f->diar_path), "%s", stored ? stored : "");
+	f->labels_enabled = obs_data_get_bool(settings, "labels_enabled");
+	f->diar_latency = (int)obs_data_get_int(settings, "diar_latency");
 
 	/* For a filter, `source` is the filter's own source object: its name is
 	 * "Parakeet Captions", not the source the filter is attached to. */
@@ -331,6 +361,23 @@ static void filter_update(void *data, obs_data_t *settings)
 	name = obs_data_get_string(settings, "model_component");
 	restart = restart || strcmp(f->component, name ? name : "") != 0;
 	snprintf(f->component, sizeof(f->component), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "vad_path");
+	restart = restart || strcmp(f->vad_path, name ? name : "") != 0;
+	snprintf(f->vad_path, sizeof(f->vad_path), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "diar_path");
+	restart = restart || strcmp(f->diar_path, name ? name : "") != 0;
+	snprintf(f->diar_path, sizeof(f->diar_path), "%s", name ? name : "");
+
+	{
+		int labels = obs_data_get_bool(settings, "labels_enabled") ? 1 : 0;
+		int latency = (int)obs_data_get_int(settings, "diar_latency");
+
+		restart = restart || labels != f->labels_enabled || latency != f->diar_latency;
+		f->labels_enabled = labels;
+		f->diar_latency = latency;
+	}
 
 	{
 		double offset = obs_data_get_double(settings, "srt_offset_s");
@@ -668,6 +715,20 @@ static obs_properties_t *filter_get_properties(void *data)
 			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(component, obs_module_text("ComponentAuto"), "");
 		obs_property_list_add_string(component, "asr", "asr");
+	}
+	obs_properties_add_path(props, "vad_path", obs_module_text("VadPath"), OBS_PATH_FILE,
+				obs_module_text("ModelFilter"), NULL);
+	obs_properties_add_bool(props, "labels_enabled", obs_module_text("LabelsEnabled"));
+	obs_properties_add_path(props, "diar_path", obs_module_text("DiarPath"), OBS_PATH_FILE,
+				obs_module_text("ModelFilter"), NULL);
+	{
+		obs_property_t *latency = obs_properties_add_list(
+			props, "diar_latency", obs_module_text("DiarLatency"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+		obs_property_list_add_int(latency, obs_module_text("LatencyModel"), 0);
+		obs_property_list_add_int(latency, obs_module_text("LatencyLow"), 1);
+		obs_property_list_add_int(latency, obs_module_text("LatencyVeryLow"), 2);
+		obs_property_list_add_int(latency, obs_module_text("LatencyUltraLow"), 3);
 	}
 	obs_properties_add_path(props, "srt_path", obs_module_text("SrtPath"),
 				OBS_PATH_FILE_SAVE, obs_module_text("SrtFilter"), NULL);

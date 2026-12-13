@@ -9,27 +9,27 @@
   shape (`speakers`, `utterances[].speaker/text/start/end`) against a real call
 - [x] 1.3 Bind `parakeet_capi_sas_stream_begin_latency` / `_feed` / `_free` and
   verify an utterance with a speaker index is returned for two-voice audio
-- [ ] 1.4 Add unit tests for the new JSON parsers (VAD events, diarization
+- [x] 1.4 Add unit tests for the new JSON parsers (VAD events, diarization
   utterances) using captured documents, and verify they pass with `check-api`
 
 ## 2. VAD models
 
-- [ ] 2.1 Add a `vad_path` property plus resolution order (explicit path → bundle
+- [x] 2.1 Add a `vad_path` property plus resolution order (explicit path → bundle
   `vad` component → none) and verify each branch selects the expected source
-- [ ] 2.2 Open a VAD streaming session lazily in the worker and verify the log
+- [x] 2.2 Open a VAD streaming session lazily in the worker and verify the log
   names which VAD source is in use
-- [ ] 2.3 Fall back to the energy gate when the VAD model is missing or fails,
+- [x] 2.3 Fall back to the energy gate when the VAD model is missing or fails,
   and verify captions still appear with a status explaining the fallback
 
 ## 3. VAD-driven segmentation
 
-- [ ] 3.1 Add a rolling 30 s mono buffer at 16 kHz and verify it retains audio
+- [x] 3.1 Add a rolling 30 s mono buffer at 16 kHz and verify it retains audio
   across the late event window (unit test with synthetic timestamps)
-- [ ] 3.2 Parse `start`/`end` events and slice segments by their timestamps, and
+- [x] 3.2 Parse `start`/`end` events and slice segments by their timestamps, and
   verify a start reported 0.4 s late still includes that audio
-- [ ] 3.3 Apply the minimum-speech and maximum-segment limits to VAD regions and
+- [x] 3.3 Apply the minimum-speech and maximum-segment limits to VAD regions and
   verify a short blip produces no caption while continuous speech is cut
-- [ ] 3.4 Keep the energy gate as the fallback path and verify behaviour is
+- [x] 3.4 Keep the energy gate as the fallback path and verify behaviour is
   unchanged when no VAD is configured
 
 ## 4. Speaker labels

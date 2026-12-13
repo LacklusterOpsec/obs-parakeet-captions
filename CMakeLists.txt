@@ -37,7 +37,7 @@ endif()
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
                                            src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c src/model-catalog.c
                                            src/model-store.c src/model-download.c src/sha256.c
-                                           src/model-manager.c
+                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c
                                            src/srt-writer.c src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
@@ -52,8 +52,21 @@ add_executable(parakeet-caption-api-tests tests/parakeet-api-test.c src/parakeet
 target_include_directories(parakeet-caption-api-tests PRIVATE src)
 target_link_libraries(parakeet-caption-api-tests PRIVATE OBS::libobs)
 add_test(NAME parakeet-api COMMAND parakeet-caption-api-tests)
-add_custom_target(check-api COMMAND parakeet-caption-api-tests
-                  DEPENDS parakeet-caption-api-tests)
+
+# Host-only parsers for the VAD and diarization documents; no library needed.
+add_executable(parakeet-caption-attrib-parse-tests
+               tests/attrib-parse-test.c src/attrib-parse.c)
+add_executable(parakeet-caption-rolling-tests
+               tests/rolling-audio-test.c src/rolling-audio.c)
+target_include_directories(parakeet-caption-rolling-tests PRIVATE src)
+target_include_directories(parakeet-caption-attrib-parse-tests PRIVATE src)
+
+add_custom_target(check-api
+                  COMMAND parakeet-caption-api-tests
+                  COMMAND parakeet-caption-attrib-parse-tests
+                  COMMAND parakeet-caption-rolling-tests
+                  DEPENDS parakeet-caption-api-tests parakeet-caption-attrib-parse-tests
+                          parakeet-caption-rolling-tests)
 
 add_executable(parakeet-caption-attrib-tests
                tests/parakeet-attrib-test.c src/parakeet-api.c src/parakeet-attrib.c)
