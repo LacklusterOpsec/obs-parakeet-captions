@@ -34,7 +34,7 @@
 #define SEGMENT_MAX (TARGET_RATE * 30)
 #define VAD_WINDOW_SECONDS 30
 #define DIA_CONTEXT_SECONDS 15  /* diarization needs more than one caption line */
-#define MIN_EMBED_SECONDS 1.0f /* shorter utterances embed too noisily to enrol */
+#define MIN_EMBED_SECONDS 0.5f /* below this an embedding is not worth trusting */
 #define MIN_SPEECH_SAMPLES (TARGET_RATE / 5)   /* 200 ms */
 #define END_SILENCE_SAMPLES (TARGET_RATE * 2 / 5) /* 400 ms */
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
@@ -95,8 +95,8 @@ struct pc_worker {
 	pc_pk_speaker *speaker;
 	pc_speaker_bank bank;
 	int identity;
-	int index_bind[16]; /* model speaker index -> bank entry, learned on matches */
 	char bank_path[600];
+	CRITICAL_SECTION bank_lock; /* the UI reads/renames while the worker matches */
 	float last_identity_score;
 	pc_roll sas_ring;   /* recent audio for streaming utterance embeddings */
 	float *utt_buf;     /* per-utterance PCM slice handed to the encoder */
@@ -254,33 +254,33 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 				if (dim > 0) {
 					float score = 0.0f;
 					int created = 0;
-					int idx = pc_bank_identify(&w->bank, emb, dim,
-								   w->speaker_threshold, &score,
-								   &created);
+					int idx;
 
+					EnterCriticalSection(&w->bank_lock);
+					idx = pc_bank_identify(&w->bank, emb, dim,
+							       w->speaker_threshold, &score, &created);
 					if (idx >= 0) {
 						w->last_identity_score = score;
 						snprintf(label, sizeof(label), "%s",
 							 w->bank.entries[idx].name);
 						w->speakers_seen = w->bank.count;
-						if (speaker >= 0 && speaker < 16)
-							w->index_bind[speaker] = idx;
-						if (created)
-							PC_LOG_INFO("worker: enrolled %s (score %.2f, %.2fs)",
-								    label, score, seconds);
 					}
+					LeaveCriticalSection(&w->bank_lock);
+
+					if (idx >= 0 && created)
+						PC_LOG_INFO("worker: enrolled %s (score %.2f, %.2fs)",
+							    label, score, seconds);
 				} else {
 					PC_LOG_INFO("worker: embedding failed: %s", emb_err);
 				}
 			}
 
-			if (!label[0] && speaker >= 0 && speaker < 16 &&
-			    w->index_bind[speaker] >= 0 &&
-			    w->index_bind[speaker] < w->bank.count) {
-				snprintf(label, sizeof(label), "%s",
-					 w->bank.entries[w->index_bind[speaker]].name);
-				w->speakers_seen = w->bank.count;
-			}
+			/* Shorter than the embedding window: assume the same turn
+			 * continues. Never borrow a model index, which can be renumbered
+			 * and would attach someone else's name. */
+			if (!label[0] && w->line_count > 0 && w->last_label[0] &&
+			    start - w->last_label_end < PC_TURN_GAP_SECONDS)
+				snprintf(label, sizeof(label), "%s", w->last_label);
 		}
 		if (!label[0])
 			speaker_label(w, speaker, label, sizeof(label));
@@ -375,11 +375,6 @@ static void identity_open(pc_worker *w)
 		return;
 	}
 
-	{
-		int i;
-		for (i = 0; i < 16; ++i)
-			w->index_bind[i] = -1;
-	}
 	w->identity = 1;
 	PC_LOG_INFO("worker: speaker identity active (%s, threshold %.2f)",
 		    family[0] ? family : "encoder", w->speaker_threshold);
@@ -483,9 +478,11 @@ static void transcribe_segment(pc_worker *w)
 						 * back to an unlabelled plain transcription. */
 						if (emitted > 0) {
 							w->transcribed++;
-							set_status(w, "labels (%d speaker%s, abi %d)",
+							set_status(w,
+								   "labels (%d speaker%s, last %.2f, abi %d)",
 								   w->speakers_seen,
 								   w->speakers_seen == 1 ? "" : "s",
+								   w->last_identity_score,
 								   pc_pk_abi(w->pk));
 						}
 						w->seg_len = 0;
@@ -1073,6 +1070,11 @@ static DWORD WINAPI worker_main(LPVOID param)
 					emit_utterance(w, utts[i].text, utts[i].speaker,
 						       utts[i].start, utts[i].end, pcm, frames);
 				}
+				if (w->identity && n > 0)
+					set_status(w, "labels (%d speaker%s, last %.2f, abi %d)",
+						   w->speakers_seen,
+						   w->speakers_seen == 1 ? "" : "s",
+						   w->last_identity_score, pc_pk_abi(w->pk));
 			} else {
 				set_status(w, "%s", err);
 			}
@@ -1214,6 +1216,7 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	w->line_capacity = lines;
 	w->segment_max = max_segment_seconds * TARGET_RATE;
 
+	InitializeCriticalSection(&w->bank_lock);
 	w->ring = ring;
 	w->source_rate = source_rate > 0 ? source_rate : 48000;
 	snprintf(w->library, sizeof(w->library), "%s",
@@ -1231,7 +1234,7 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 		 config->diar_path ? config->diar_path : "");
 	snprintf(w->speaker_path, sizeof(w->speaker_path), "%s",
 		 config->speaker_path ? config->speaker_path : "");
-	w->speaker_threshold = config->speaker_threshold > 0.0f ? config->speaker_threshold : 0.70f;
+	w->speaker_threshold = config->speaker_threshold > 0.0f ? config->speaker_threshold : 0.45f;
 	w->labels_enabled = config->labels_enabled;
 	w->diar_latency = config->diar_latency;
 	w->srt_offset = config->srt_offset_s;
@@ -1265,6 +1268,7 @@ void pc_worker_stop(pc_worker *w)
 
 	pc_pk_close(w->pk);
 	pc_srt_close(w->srt);
+	DeleteCriticalSection(&w->bank_lock);
 	if (w->resampler)
 		audio_resampler_destroy(w->resampler);
 	free(w->in_buf);
@@ -1277,4 +1281,68 @@ void pc_worker_stop(pc_worker *w)
 const char *pc_worker_status(const pc_worker *w)
 {
 	return w ? w->status : "";
+}
+
+/* --- speaker bank access for the properties pane ------------------------ */
+
+int pc_worker_speaker_count(pc_worker *w)
+{
+	int count;
+
+	if (!w || !w->identity)
+		return 0;
+	EnterCriticalSection(&w->bank_lock);
+	count = w->bank.count;
+	LeaveCriticalSection(&w->bank_lock);
+	return count;
+}
+
+int pc_worker_speaker_info(pc_worker *w, int index, char *name, size_t name_len, int *samples,
+			   float *score)
+{
+	int ok = -1;
+
+	if (!w || !w->identity)
+		return -1;
+	EnterCriticalSection(&w->bank_lock);
+	if (index >= 0 && index < w->bank.count) {
+		snprintf(name, name_len, "%s", w->bank.entries[index].name);
+		if (samples)
+			*samples = w->bank.entries[index].samples;
+		if (score)
+			*score = w->bank.entries[index].last_score;
+		ok = 0;
+	}
+	LeaveCriticalSection(&w->bank_lock);
+	return ok;
+}
+
+int pc_worker_speaker_rename(pc_worker *w, int index, const char *name)
+{
+	int rc = -1;
+
+	if (!w || !w->identity)
+		return -1;
+	EnterCriticalSection(&w->bank_lock);
+	if (pc_bank_rename(&w->bank, index, name) == 0) {
+		pc_bank_save(&w->bank, w->bank_path);
+		rc = 0;
+	}
+	LeaveCriticalSection(&w->bank_lock);
+	return rc;
+}
+
+int pc_worker_speaker_merge(pc_worker *w, int source, int target)
+{
+	int rc = -1;
+
+	if (!w || !w->identity)
+		return -1;
+	EnterCriticalSection(&w->bank_lock);
+	if (pc_bank_merge(&w->bank, source, target) == 0) {
+		pc_bank_save(&w->bank, w->bank_path);
+		rc = 0;
+	}
+	LeaveCriticalSection(&w->bank_lock);
+	return rc;
 }

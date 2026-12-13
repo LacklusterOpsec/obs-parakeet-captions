@@ -19,6 +19,7 @@
 #include "audio-tap.h"
 #include "model-manager.h"
 #include "model-store.h"
+#include "speaker-bank.h"
 
 #define DEFAULT_TEXT_SOURCE "Parakeet Captions"
 #define TAP_CAPACITY_FRAMES (48000 * 4) /* 4 s at 48 kHz */
@@ -77,7 +78,7 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "vad_path", "");
 	obs_data_set_default_string(settings, "diar_path", "");
 	obs_data_set_default_string(settings, "speaker_path", "");
-	obs_data_set_default_double(settings, "speaker_threshold", 0.70);
+	obs_data_set_default_double(settings, "speaker_threshold", 0.45);
 	obs_data_set_default_bool(settings, "labels_enabled", false);
 	obs_data_set_default_int(settings, "diar_latency", 2); /* very low */
 	obs_data_set_default_double(settings, "srt_offset_s", 0.0);
@@ -683,8 +684,7 @@ static bool model_use_clicked(obs_properties_t *props, obs_property_t *property,
 	return true;
 }
 
-static void download_status_text(char *buf, size_t len)
-{
+static void download_status_text(char *buf, size_t len){
 	pc_download *dl = pc_models_active();
 	char message[400];
 	unsigned long long done, total;
@@ -701,6 +701,112 @@ static void download_status_text(char *buf, size_t len)
 			 pc_download_state(dl)),
 		 (double)done / 1048576.0, (double)total / 1048576.0,
 		 total ? 100.0 * (double)done / (double)total : 0.0, message);
+}
+
+/* Speaker bank UI: a view of the worker's enrolled voices, plus rename and
+ * merge. Both actions take the worker's bank lock and persist immediately. */
+static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *property,
+				   void *data);
+static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *property,
+				  void *data);
+
+static void fill_speaker_list(obs_property_t *list, struct caption_filter *f, int skip_index)
+{
+	int count, i;
+
+	obs_property_list_clear(list);
+	if (!f || !f->worker)
+		return;
+
+	count = pc_worker_speaker_count(f->worker);
+	for (i = 0; i < count; ++i) {
+		char name[PC_SPEAKER_NAME_LEN];
+		char label[200];
+		int samples = 0;
+		float score = 0.0f;
+
+		if (i == skip_index)
+			continue;
+		if (pc_worker_speaker_info(f->worker, i, name, sizeof(name), &samples, &score) != 0)
+			continue;
+		snprintf(label, sizeof(label), "%s (%d samples, %.2f)", name, samples, score);
+		obs_property_list_add_int(list, label, i);
+	}
+}
+
+static void fill_speaker_section(obs_properties_t *props, struct caption_filter *f)
+{
+	obs_property_t *list;
+
+	if (!f || !f->worker || pc_worker_speaker_count(f->worker) == 0)
+		return;
+
+	obs_properties_add_text(props, "speaker_section", obs_module_text("SpeakerSection"),
+				OBS_TEXT_INFO);
+
+	list = obs_properties_add_list(props, "speaker_select",
+				       obs_module_text("SpeakerList"), OBS_COMBO_TYPE_LIST,
+				       OBS_COMBO_FORMAT_INT);
+	fill_speaker_list(list, f, -1);
+
+	obs_properties_add_text(props, "speaker_name", obs_module_text("SpeakerName"),
+				OBS_TEXT_DEFAULT);
+	obs_properties_add_button2(props, "speaker_rename", obs_module_text("SpeakerRename"),
+				   speaker_rename_clicked, f);
+
+	list = obs_properties_add_list(props, "speaker_merge_target",
+				       obs_module_text("SpeakerMergeTarget"), OBS_COMBO_TYPE_LIST,
+				       OBS_COMBO_FORMAT_INT);
+	fill_speaker_list(list, f, -1);
+	obs_properties_add_button2(props, "speaker_merge", obs_module_text("SpeakerMerge"),
+				   speaker_merge_clicked, f);
+}
+
+static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *property,
+				   void *data)
+{
+	struct caption_filter *f = data;
+	const char *name;
+	int index;
+
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(property);
+
+	if (!f || !f->worker || !f->settings)
+		return false;
+
+	index = (int)obs_data_get_int(f->settings, "speaker_select");
+	name = obs_data_get_string(f->settings, "speaker_name");
+	if (!name || !*name)
+		return false;
+
+	if (pc_worker_speaker_rename(f->worker, index, name) == 0)
+		PC_LOG_INFO("filter id=%s: speaker %d renamed to '%s'", f->id, index, name);
+	else
+		PC_LOG_INFO("filter id=%s: could not rename speaker %d", f->id, index);
+	return true;
+}
+
+static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *property,
+				  void *data)
+{
+	struct caption_filter *f = data;
+	int source, target;
+
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(property);
+
+	if (!f || !f->worker || !f->settings)
+		return false;
+
+	source = (int)obs_data_get_int(f->settings, "speaker_select");
+	target = (int)obs_data_get_int(f->settings, "speaker_merge_target");
+	if (source == target)
+		return false;
+
+	if (pc_worker_speaker_merge(f->worker, source, target) == 0)
+		PC_LOG_INFO("filter id=%s: merged speaker %d into %d", f->id, source, target);
+	return true;
 }
 
 static obs_properties_t *filter_get_properties(void *data)
@@ -785,6 +891,8 @@ static obs_properties_t *filter_get_properties(void *data)
 		download_status_text(status, sizeof(status));
 		obs_properties_add_text(props, "download_status", status, OBS_TEXT_INFO);
 	}
+
+	fill_speaker_section(props, f);
 
 	if (f) {
 		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("AttachedSource"),

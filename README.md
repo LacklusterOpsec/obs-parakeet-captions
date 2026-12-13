@@ -32,7 +32,8 @@ CLI/non-OBS tool.
 | NVIDIA driver | only for the CUDA backend; a driver from the 13.x line is required at runtime |
 | A GGUF model | download it in the filter properties, or point **Model** at a local file |
 | Optional: VAD model | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
-| Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker labels |
+| Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker attribution |
+| Optional: speaker encoder | the bundle's `voice` component, or a standalone voice-detect GGUF — stable speaker identity |
 
 The released package needs **no** CUDA toolkit, no Visual Studio, no Python and
 no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
@@ -133,7 +134,8 @@ Development checks (no OBS needed):
 | Command | Checks |
 | --- | --- |
 | `cmake --build --preset windows-x64 --target check-audio` | ring buffer, downmix, NULL planes |
-| `cmake --build --preset windows-x64 --target check-api` | loader error paths, VAD/utterance JSON parsers, rolling buffer, speaker map |
+| `cmake --build --preset windows-x64 --target check-api` | loader error paths, VAD/utterance JSON parsers, rolling buffer, speaker map, speaker bank |
+| `pwsh -File native/check-speaker.ps1 -Model <bundle> -ClipA <wav> -ClipB <wav>` | encoder fingerprint, embedding dimension, same-voice vs different-voice separation |
 | `cmake --build --preset windows-x64 --target check-sha256` | SHA-256 known-answer vectors |
 | `cmake --build --preset windows-x64 --target check-model-store` | licence map, model directory, present/partial/mismatch states |
 | `cmake --build --preset windows-x64 --target check-catalog` | Hugging Face tree fetch and parse (needs network) |
@@ -198,27 +200,37 @@ plugin segments on the model instead:
 ## Speaker labels
 
 Enable **Speaker labels** and set **Diarization model** (or use the bundle's
-`diar` component). Captions are prefixed `Speaker N: …`, where N is assigned by
-first appearance and stays stable for the filter instance.
+`diar` component). Captions are prefixed `Speaker N: …`.
 
+Identity comes from the **speaker encoder**, not from the model's diarization
+index: each utterance's audio is embedded and matched against a bank of voices,
+so a label follows the person even when the model renumbers speakers. The
+standard bundle ships a `voice` component; a standalone encoder can be set with
+**Speaker encoder**. Without one, labels fall back to the index mapping and the
+status says `labels: index mode` — on a three-voice test that produced no usable
+labels at all (0 of 36 cues), so use an encoder for conversations.
+
+- **Threshold** (`speaker match threshold`): default **0.45**. Measured with the
+  bundle's `voicedetect` encoder: the same voice across different phrases scores
+  ~0.50 (0.88 s phrases included), a different voice ~0.15. Raise it when two
+  people merge, lower it when one person splits.
+- **Short utterances** (under 0.5 s) are not embedded; they continue the current
+  turn when the gap is under 1.5 s and are otherwise left unlabelled rather than
+  borrowing a model index.
 - **Streaming models** use `sas_stream_*` with **Speaker label latency**
-  (`very low` = 0.64 s by default, `ultra low` = 0.32 s). Attribution advances
-  with the words, so labels appear while the person is still speaking.
-- **Segmented models** attribute each finished segment with
-  `transcribe_and_diarize_json`. The call gets a **15 s context window** so it
-  sees more than one caption line; only the new part is emitted. This is
-  best-effort: the model assigns indices per call, so a voice can change number
-  between windows. Prefer a streaming model for conversations.
+  (`very low` = 0.64 s by default). **Segmented models** attribute each finished
+  segment with `transcribe_and_diarize_json` over a **15 s context window**,
+  emitting only the new audio.
 - Consecutive utterances from the same speaker with a gap under **1.5 s** extend
   the previous line instead of repeating the label.
-- Labels stay off until a **second distinct voice** is observed, so a monologue
+- Labels stay off until a **second distinct voice** is enrolled, so a monologue
   is never prefixed; the status says `labels off: single speaker`.
 
-Caveat: the model may **renumber voices** when the active speaker set changes
-(for example after a long single-speaker stretch or a stream restart), which can
-relabel a voice mid-session. Numbering is stable for a given model index, but it
-cannot follow an index change — that needs the voice registry, which is a future
-change.
+Enrolled voices persist in
+`%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\speakers.json`, tagged
+with the encoder's family and weights hash: the same encoder reuses the names
+after a restart, a different family starts empty and says so, and different
+weights of the same family load with a warning.
 
 Labels travel with the caption line, so SRT cues carry the same `Speaker N:`
 prefix as the on-screen text.

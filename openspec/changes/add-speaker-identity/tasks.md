@@ -25,7 +25,7 @@
   which source is in use
 - [x] 3.2 Segmented path: slice each utterance's PCM and identify it, verified
   on the two-voice clip
-- [ ] 3.3 Streaming path: keep a rolling buffer for SAS utterances and identify
+- [x] 3.3 Streaming path: keep a rolling buffer for SAS utterances and identify
   them, verified on the same clip
 - [x] 3.4 Fall back to index labelling when no encoder is available, and report
   `labels: index mode` in the status
