@@ -87,3 +87,25 @@ int pc_pk_sas_feed(pc_pk_sas *s, const float *pcm, size_t frames, int is_last, c
 		   size_t out_len, char *err, size_t err_len);
 
 void pc_pk_sas_close(pc_pk_sas *s);
+
+/* --- Speaker encoder (identity) -------------------------------------- */
+typedef struct pc_pk_speaker pc_pk_speaker;
+
+/* Loads a speaker encoder: an explicit voice-detect GGUF, or a bundle's `voice`
+ * component. With `component` NULL an explicit path is tried as a bundle first,
+ * then as a standalone file. */
+pc_pk_speaker *pc_pk_speaker_open(const char *library_path, const char *model_path,
+				  const char *component, char *err, size_t err_len);
+
+void pc_pk_speaker_close(pc_pk_speaker *speaker);
+
+/* Embeds mono 16 kHz float PCM. Copies up to `out_cap` values into `out` and
+ * returns the dimension, or -1 on failure (fills `err`). */
+int pc_pk_speaker_embed(pc_pk_speaker *speaker, const float *pcm, size_t frames, float *out,
+			int out_cap, char *err, size_t err_len);
+
+/* Fingerprint of the encoder that produced the embeddings, for the persisted
+ * bank: "voicedetect:<arch>:<name>:<dim>" and "sha256:<hex>". Empty when the
+ * library does not report them. */
+const char *pc_pk_speaker_family(const pc_pk_speaker *speaker);
+const char *pc_pk_speaker_identity(const pc_pk_speaker *speaker);

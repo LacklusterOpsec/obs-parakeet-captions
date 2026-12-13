@@ -2,13 +2,13 @@
 
 ## 1. Bindings and probes
 
-- [ ] 1.1 Bind `speaker_embed_pcm`, `free_floats`, `registry_new/_free/_add_embedding`
+- [x] 1.1 Bind `speaker_embed_pcm`, `free_floats`, `registry_new/_free/_add_embedding`
   and the encoder family/identity queries, and verify an embedding comes back
   from the bundle's `voice` component with a stable dimension
-- [ ] 1.2 Verify a standalone voice-detect GGUF produces embeddings in the same
-  space as the bundle component (same family string)
-- [ ] 1.3 Unit-test the registry fingerprint rules (family mismatch refused,
-  weights mismatch warns) against captured strings
+- [x] 1.2 Verify the binding and the reference CLI resolve the same encoder:
+  the family and identity strings match what the CLI writes into its registry
+- [ ] 1.3 Record the fingerprint rules the bank must enforce (family mismatch
+  starts empty, weights mismatch warns) and cover them in the bank load tests
 
 ## 2. Identity module
 

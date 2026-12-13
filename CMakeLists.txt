@@ -72,6 +72,11 @@ add_custom_target(check-api
                   DEPENDS parakeet-caption-api-tests parakeet-caption-attrib-parse-tests
                           parakeet-caption-rolling-tests parakeet-caption-speaker-tests)
 
+add_executable(parakeet-caption-speaker-embed-tests
+               tests/speaker-embed-test.c src/parakeet-api.c src/parakeet-attrib.c)
+target_include_directories(parakeet-caption-speaker-embed-tests PRIVATE src)
+target_link_libraries(parakeet-caption-speaker-embed-tests PRIVATE OBS::libobs)
+
 add_executable(parakeet-caption-attrib-tests
                tests/parakeet-attrib-test.c src/parakeet-api.c src/parakeet-attrib.c)
 target_include_directories(parakeet-caption-attrib-tests PRIVATE src)

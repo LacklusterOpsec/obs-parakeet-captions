@@ -34,6 +34,10 @@ typedef int (*sas_feed_fn)(void *, const float *, int, int, void **, int *);
 typedef void (*sas_free_fn)(void *);
 typedef void (*free_sas_fn)(void *, int);
 
+typedef int (*speaker_embed_fn)(void *, const float *, int, int, float **, int *);
+typedef void (*free_floats_fn)(float *);
+typedef const char *(*speaker_string_fn)(const void *);
+
 typedef struct parakeet_sas_result {
 	int speaker;
 	char *text;
@@ -59,6 +63,17 @@ struct pc_pk_diar {
 	free_fn free_ctx;
 	free_string_fn free_string;
 	last_error_fn last_error;
+};
+
+struct pc_pk_speaker {
+	HMODULE lib;
+	void *ctx;
+	free_fn free_ctx;
+	last_error_fn last_error;
+	speaker_embed_fn embed;
+	free_floats_fn free_floats;
+	speaker_string_fn family;
+	speaker_string_fn identity;
 };
 
 struct pc_pk_sas {
@@ -465,4 +480,136 @@ void pc_pk_sas_close(pc_pk_sas *s)
 	if (s->stream && s->stream_free)
 		s->stream_free(s->stream);
 	free(s);
+}
+
+/* --- speaker encoder --------------------------------------------------- */
+
+pc_pk_speaker *pc_pk_speaker_open(const char *library_path, const char *model_path,
+				  const char *component, char *err, size_t err_len)
+{
+	pc_pk_speaker *s;
+	load_fn load = NULL;
+	load_component_fn load_component = NULL;
+	load_error_fn load_error = NULL;
+	HMODULE lib;
+
+	if (!library_path || !*library_path || !model_path || !*model_path) {
+		set_err(err, err_len, "speaker encoder needs a library and a model path");
+		return NULL;
+	}
+
+	lib = load_dll(library_path);
+	if (!lib) {
+		set_err(err, err_len, "could not load '%s'", library_path);
+		return NULL;
+	}
+
+	load = (load_fn)GetProcAddress(lib, "parakeet_capi_load");
+	load_component = (load_component_fn)GetProcAddress(lib, "parakeet_capi_load_component");
+	load_error = (load_error_fn)GetProcAddress(lib, "parakeet_capi_load_error");
+	if (!load) {
+		set_err(err, err_len, "'%s' has no loader", library_path);
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	s = calloc(1, sizeof(*s));
+	if (!s) {
+		FreeLibrary(lib);
+		return NULL;
+	}
+
+	s->lib = lib;
+	s->free_ctx = (free_fn)GetProcAddress(lib, "parakeet_capi_free");
+	s->last_error = (last_error_fn)GetProcAddress(lib, "parakeet_capi_last_error");
+	s->embed = (speaker_embed_fn)GetProcAddress(lib, "parakeet_capi_speaker_embed_pcm");
+	s->free_floats = (free_floats_fn)GetProcAddress(lib, "parakeet_capi_free_floats");
+	s->family = (speaker_string_fn)GetProcAddress(lib, "parakeet_capi_speaker_encoder_family");
+	s->identity = (speaker_string_fn)GetProcAddress(lib, "parakeet_capi_speaker_identity");
+
+	if (!s->embed) {
+		set_err(err, err_len, "'%s' has no speaker embedding API (needs ABI v10+)",
+			library_path);
+		FreeLibrary(lib);
+		free(s);
+		return NULL;
+	}
+
+	if (component && *component && load_component) {
+		s->ctx = load_component(model_path, component);
+	} else if (load_component) {
+		/* An explicit path may still be a bundle: prefer its voice component
+		 * and fall back to loading the file directly (standalone encoder). */
+		s->ctx = load_component(model_path, "voice");
+		if (!s->ctx)
+			s->ctx = load(model_path);
+	} else {
+		s->ctx = load(model_path);
+	}
+
+	if (!s->ctx) {
+		const char *reason = load_error ? load_error() : NULL;
+		set_err(err, err_len, "could not load speaker encoder: %s",
+			(reason && *reason) ? reason : "unknown");
+		FreeLibrary(lib);
+		free(s);
+		return NULL;
+	}
+	return s;
+}
+
+void pc_pk_speaker_close(pc_pk_speaker *s)
+{
+	if (!s)
+		return;
+	if (s->ctx && s->free_ctx)
+		s->free_ctx(s->ctx);
+	if (s->lib)
+		FreeLibrary(s->lib);
+	free(s);
+}
+
+int pc_pk_speaker_embed(pc_pk_speaker *s, const float *pcm, size_t frames, float *out,
+			int out_cap, char *err, size_t err_len)
+{
+	float *embedding = NULL;
+	int dim = 0;
+	int copy;
+
+	if (!s || !s->ctx || !s->embed || !out || out_cap <= 0) {
+		set_err(err, err_len, "invalid speaker embedding request");
+		return -1;
+	}
+	if (frames == 0) {
+		set_err(err, err_len, "no audio to embed");
+		return -1;
+	}
+
+	if (s->embed(s->ctx, pcm, (int)frames, 16000, &embedding, &dim) != 0 || !embedding) {
+		const char *reason = s->last_error ? s->last_error(s->ctx) : NULL;
+		set_err(err, err_len, "speaker embedding failed: %s",
+			(reason && *reason) ? reason : "unknown");
+		return -1;
+	}
+
+	copy = dim < out_cap ? dim : out_cap;
+	memcpy(out, embedding, (size_t)copy * sizeof(float));
+	if (s->free_floats)
+		s->free_floats(embedding);
+
+	return copy;
+}
+
+const char *pc_pk_speaker_family(const pc_pk_speaker *s)
+{
+	const char *value = s && s->family && s->ctx ? s->family(s->ctx) : NULL;
+
+	return value ? value : "";
+}
+
+const char *pc_pk_speaker_identity(const pc_pk_speaker *s)
+{
+	const char *value = s && s->identity && s->ctx ? s->identity(s->ctx) : NULL;
+
+	return value ? value : "";
 }
