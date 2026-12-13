@@ -1341,6 +1341,7 @@ int pc_worker_speaker_merge(pc_worker *w, int source, int target)
 	EnterCriticalSection(&w->bank_lock);
 	if (pc_bank_merge(&w->bank, source, target) == 0) {
 		pc_bank_save(&w->bank, w->bank_path);
+		w->speakers_seen = w->bank.count;
 		rc = 0;
 	}
 	LeaveCriticalSection(&w->bank_lock);

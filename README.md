@@ -232,6 +232,22 @@ with the encoder's family and weights hash: the same encoder reuses the names
 after a restart, a different family starts empty and says so, and different
 weights of the same family load with a warning.
 
+### Naming and merging
+
+With identity active, the properties list the voices learned in this session
+with their sample counts and last match score. Two actions:
+
+- **Rename selected** writes the name into the speaker's bank entry, so every
+  later line uses it, and persists immediately.
+- **Merge selected into** folds one entry into another with a sample-weighted
+  centroid and keeps the target's name. Use it when one person was enrolled
+  twice; merging also frees a slot at the 16-speaker cap.
+
+Neither action rewrites history: caption lines already shown and SRT cues
+already written keep their text, because the subtitle file is a record of what
+was said and displayed. Raising the threshold before merging is usually the
+better fix when two different people were merged by mistake.
+
 Labels travel with the caption line, so SRT cues carry the same `Speaker N:`
 prefix as the on-screen text.
 

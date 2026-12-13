@@ -32,22 +32,22 @@
 
 ## 4. Properties and persistence
 
-- [ ] 4.1 Add `speaker_path` and `speaker_threshold` properties, and verify they
+- [x] 4.1 Add `speaker_path` and `speaker_threshold` properties, and verify they
   persist and are reported
 - [x] 4.2 Load the bank at worker start and save it on stop, verified across an
   OBS restart
-- [ ] 4.3 Report the last match score in the status, verified by reading it
+- [x] 4.3 Report the last match score in the status, verified by reading it
   while a known voice is matching
 
 ## 5. Verification
 
-- [ ] 5.1 Build a three-voice clip where the middle speaker is brief, and verify
+- [x] 5.1 Build a three-voice clip where the middle speaker is brief, and verify
   labels stay one-per-voice across the index churn that the control (index mode)
   gets wrong
-- [ ] 5.2 Verify a voice that returns after a long solo stretch keeps its label
-- [ ] 5.3 Run the 10-minute soak with identity enabled and verify memory and
+- [x] 5.2 Verify a voice that returns after a long solo stretch keeps its label
+- [x] 5.3 Run the 10-minute soak with identity enabled and verify memory and
   handles stay flat, recording the encoder cost per utterance
-- [ ] 5.4 Update the README with the encoder requirement, threshold guidance,
+- [x] 5.4 Update the README with the encoder requirement, threshold guidance,
   persistence path and the index-mode fallback
 
 ## Workflow follow-up

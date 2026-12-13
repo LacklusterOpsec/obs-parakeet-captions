@@ -769,7 +769,6 @@ static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *prop
 	const char *name;
 	int index;
 
-	UNUSED_PARAMETER(props);
 	UNUSED_PARAMETER(property);
 
 	if (!f || !f->worker || !f->settings)
@@ -780,10 +779,22 @@ static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *prop
 	if (!name || !*name)
 		return false;
 
-	if (pc_worker_speaker_rename(f->worker, index, name) == 0)
+	if (pc_worker_speaker_rename(f->worker, index, name) == 0) {
+		obs_property_t *list;
+
 		PC_LOG_INFO("filter id=%s: speaker %d renamed to '%s'", f->id, index, name);
-	else
+
+		/* The pane is a snapshot: repopulate the combos so the new name shows
+		 * at once instead of only after the dialog is reopened. */
+		list = obs_properties_get(props, "speaker_select");
+		if (list)
+			fill_speaker_list(list, f, -1);
+		list = obs_properties_get(props, "speaker_merge_target");
+		if (list)
+			fill_speaker_list(list, f, -1);
+	} else {
 		PC_LOG_INFO("filter id=%s: could not rename speaker %d", f->id, index);
+	}
 	return true;
 }
 
@@ -793,7 +804,6 @@ static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *prope
 	struct caption_filter *f = data;
 	int source, target;
 
-	UNUSED_PARAMETER(props);
 	UNUSED_PARAMETER(property);
 
 	if (!f || !f->worker || !f->settings)
@@ -804,8 +814,23 @@ static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *prope
 	if (source == target)
 		return false;
 
-	if (pc_worker_speaker_merge(f->worker, source, target) == 0)
+	if (pc_worker_speaker_merge(f->worker, source, target) == 0) {
+		obs_property_t *list;
+
 		PC_LOG_INFO("filter id=%s: merged speaker %d into %d", f->id, source, target);
+
+		/* Point both selections at the survivor so a second click is a no-op
+		 * instead of merging another voice into it. */
+		obs_data_set_int(f->settings, "speaker_select", 0);
+		obs_data_set_int(f->settings, "speaker_merge_target", 0);
+
+		list = obs_properties_get(props, "speaker_select");
+		if (list)
+			fill_speaker_list(list, f, -1);
+		list = obs_properties_get(props, "speaker_merge_target");
+		if (list)
+			fill_speaker_list(list, f, -1);
+	}
 	return true;
 }
 

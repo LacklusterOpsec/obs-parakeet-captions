@@ -12,26 +12,26 @@
 
 ## 2. Properties UI
 
-- [ ] 2.1 Show the enrolled speakers as a list with name, sample count and last
+- [x] 2.1 Show the enrolled speakers as a list with name, sample count and last
   score, and verify it reflects the loaded bank
-- [ ] 2.2 Add a name field and a Rename button that rename the selected entry
+- [x] 2.2 Add a name field and a Rename button that rename the selected entry
   and rebuild the pane, verified while captions run
-- [ ] 2.3 Add a second list and a Merge button that merge the selected entry
+- [x] 2.3 Add a second list and a Merge button that merge the selected entry
   into the chosen one, verified by the entry count dropping by one
 
 ## 3. Correctness and safety
 
-- [ ] 3.1 Verify renaming does not alter caption text already published or SRT
+- [x] 3.1 Verify renaming does not alter caption text already published or SRT
   cues already written
-- [ ] 3.2 Verify the UI and the worker do not race: rename while matching is in
+- [x] 3.2 Verify the UI and the worker do not race: rename while matching is in
   progress, with the caption continuing
-- [ ] 3.3 Verify merging at the speaker cap frees a slot for a new voice
+- [x] 3.3 Verify merging at the speaker cap frees a slot for a new voice
 
 ## 4. Verification and docs
 
-- [ ] 4.1 Run a three-voice session, rename one speaker and merge two others,
+- [x] 4.1 Run a three-voice session, rename one speaker and merge two others,
   and verify later lines and the next session use the corrected names
-- [ ] 4.2 Update the README with the speaker list, rename/merge semantics, and
+- [x] 4.2 Update the README with the speaker list, rename/merge semantics, and
   the rule that history is not rewritten
 
 ## Workflow follow-up
