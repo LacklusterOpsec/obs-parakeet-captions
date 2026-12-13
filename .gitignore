@@ -36,3 +36,6 @@
 /dist
 /native/runtime/build
 /native/.deps
+
+# local-only helper (not part of the plugin)
+/native/relay-a71.ps1

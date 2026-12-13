@@ -92,6 +92,7 @@ struct pc_worker {
 	int label_for[16];
 	int label_count;
 	char last_label[32];
+	double last_label_start;
 	double last_label_end;
 
 	/* streaming (cache-aware EOU) state */
@@ -164,6 +165,89 @@ static void publish(pc_worker *w)
 	}
 }
 
+/* Maps a model speaker index to a stable "Speaker N" for this filter
+ * instance; numbering follows first appearance, with no cross-session claim. */
+static void speaker_label(pc_worker *w, int index, char *out, size_t len)
+{
+	size_t slots = sizeof(w->label_for) / sizeof(w->label_for[0]);
+
+	out[0] = '\0';
+	if (index < 0 || (size_t)index >= slots)
+		return;
+	if (w->label_for[index] == 0) {
+		if ((size_t)w->label_count >= slots)
+			return;
+		w->label_for[index] = ++w->label_count;
+	}
+	snprintf(out, len, "Speaker %d", w->label_for[index]);
+}
+
+/* One attributed utterance: prefixed with its label when labels are active,
+ * extended into the previous line when it is the same speaker continuing
+ * within 1.5 s, and written to the SRT with the same text as the caption. */
+static void emit_utterance(pc_worker *w, const char *text, int speaker, double start, double end)
+{
+	char label[32];
+	char line[LINE_LEN];
+	int labelled = w->labels_enabled && w->diar && w->speakers_seen > 1 && speaker >= 0;
+
+	if (!text || !*text)
+		return;
+
+	label[0] = '\0';
+	if (labelled)
+		speaker_label(w, speaker, label, sizeof(label));
+
+	if (label[0] && strcmp(label, w->last_label) == 0 && w->line_count > 0 &&
+	    start - w->last_label_end < 1.5) {
+		size_t used = strlen(w->lines[w->line_count - 1]);
+
+		if (used + strlen(text) + 2 < LINE_LEN) {
+			snprintf(w->lines[w->line_count - 1] + used, LINE_LEN - used, " %s", text);
+			w->last_label_end = end;
+			publish(w);
+			return;
+		}
+	}
+
+	if (label[0])
+		snprintf(line, sizeof(line), "%s: %s", label, text);
+	else
+		snprintf(line, sizeof(line), "%s", text);
+
+	push_line(w, line);
+	snprintf(w->last_label, sizeof(w->last_label), "%s", label);
+	w->last_label_start = start;
+	w->last_label_end = end;
+	if (w->srt)
+		pc_srt_add(w->srt, start, end, line);
+	publish(w);
+}
+
+static void diar_open(pc_worker *w)
+{
+	char err[256] = {0};
+
+	if (!w->labels_enabled)
+		return;
+
+	if (w->diar_path[0])
+		w->diar = pc_pk_diar_open(w->library, w->diar_path, NULL, err, sizeof(err));
+	else
+		w->diar = pc_pk_diar_open(w->library, w->model, "diar", err, sizeof(err));
+
+	if (!w->diar) {
+		PC_LOG_INFO("worker: speaker labels off (%s): %s",
+			    w->diar_path[0] ? "explicit model" : "bundle component 'diar'",
+			    err[0] ? err : "no model");
+		set_status(w, "labels off: %s", err[0] ? err : "no diarization model");
+		return;
+	}
+
+	PC_LOG_INFO("worker: diarization loaded (%s)",
+		    w->diar_path[0] ? w->diar_path : "bundle component 'diar'");
+}
+
 static void transcribe_segment(pc_worker *w)
 {
 	char text[1024];
@@ -175,6 +259,35 @@ static void transcribe_segment(pc_worker *w)
 	if (!w->pk) {
 		set_status(w, "no model loaded");
 		return;
+	}
+
+	if (w->labels_enabled && w->diar) {
+		char json[8192];
+		pc_utterance utts[16];
+		int speakers = 0;
+		int n;
+
+		if (pc_pk_transcribe_diarized_json(w->pk, w->diar, w->segment, w->seg_len,
+						   TARGET_RATE, json, sizeof(json), err,
+						   sizeof(err)) == 0) {
+			n = pc_utt_parse(json, utts, 16, &speakers);
+			if (n > 0) {
+				int i;
+
+				if (speakers > w->speakers_seen)
+					w->speakers_seen = speakers;
+				for (i = 0; i < n; ++i)
+					emit_utterance(w, utts[i].text, utts[i].speaker,
+						       w->seg_start_s + utts[i].start,
+						       w->seg_start_s + utts[i].end);
+				w->transcribed++;
+				set_status(w, "labels (%d speaker%s, abi %d)", w->speakers_seen,
+					   w->speakers_seen == 1 ? "" : "s", pc_pk_abi(w->pk));
+				return;
+			}
+		} else {
+			PC_LOG_INFO("worker: diarized transcription failed: %s", err);
+		}
 	}
 
 	text[0] = '\0';
@@ -600,17 +713,40 @@ static DWORD WINAPI worker_main(LPVOID param)
 	set_status(w, "model loaded (abi %d)", pc_pk_abi(w->pk));
 	PC_LOG_INFO("worker: model loaded (abi %d, %s)", pc_pk_abi(w->pk), w->model);
 
-	w->stream = pc_pk_stream_open(w->pk, w->language);
-	w->streaming = w->stream != NULL;
-	if (w->streaming) {
-		set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
-		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
-	} else {
-		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
+	diar_open(w);
+
+	/* Labels need attribution to advance with the words, so the attributed
+	 * stream replaces the EOU stream rather than running beside it. */
+	if (w->labels_enabled && w->diar) {
+		char err[256] = {0};
+
+		w->sas = pc_pk_sas_open(w->pk, w->diar, w->diar_latency, err, sizeof(err));
+		if (w->sas) {
+			w->sas_mode = 1;
+			set_status(w, "speaker-attributed streaming (abi %d)", pc_pk_abi(w->pk));
+			PC_LOG_INFO("worker: speaker-attributed streaming opened (latency %d)",
+				    w->diar_latency);
+		} else {
+			PC_LOG_INFO("worker: speaker-attributed streaming failed: %s; "
+				    "falling back to segmented labels", err);
+			set_status(w, "labels: %s", err[0] ? err : "streaming attribution failed");
+		}
 	}
 
-	/* VAD only drives segmentation; the EOU stream already has boundaries. */
-	if (!w->streaming)
+	if (!w->sas_mode) {
+		w->stream = pc_pk_stream_open(w->pk, w->language);
+		w->streaming = w->stream != NULL;
+		if (w->streaming) {
+			set_status(w, "streaming (abi %d)", pc_pk_abi(w->pk));
+			PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
+		} else {
+			PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
+		}
+	}
+
+	/* VAD only drives segmentation of plain audio; the EOU stream has its own
+	 * boundaries and the attributed stream does its own segmentation. */
+	if (!w->streaming && !w->sas_mode)
 		vad_open(w);
 
 	src.samples_per_sec = (uint32_t)w->source_rate;
@@ -680,7 +816,25 @@ static DWORD WINAPI worker_main(LPVOID param)
 					   (unsigned long long)(idle_ms / 1000));
 		}
 
-		if (w->streaming) {
+		if (w->sas_mode) {
+			char err[256] = {0};
+
+			if (pc_pk_sas_feed(w->sas, (const float *)planes[0], out_frames, 0,
+					   w->json, sizeof(w->json), err, sizeof(err)) == 0) {
+				pc_utterance utts[16];
+				int speakers = 0;
+				int n = pc_utt_parse(w->json, utts, 16, &speakers);
+				int i;
+
+				if (speakers > w->speakers_seen)
+					w->speakers_seen = speakers;
+				for (i = 0; i < n; ++i)
+					emit_utterance(w, utts[i].text, utts[i].speaker,
+						       utts[i].start, utts[i].end);
+			} else {
+				set_status(w, "%s", err);
+			}
+		} else if (w->streaming) {
 			char err[256];
 
 			if (pc_pk_stream_feed(w->stream, (const float *)planes[0], out_frames,
@@ -722,6 +876,27 @@ static DWORD WINAPI worker_main(LPVOID param)
 		}
 	}
 
+	if (w->sas_mode) {
+		char err[256] = {0};
+		float silence = 0.0f;
+
+		if (pc_pk_sas_feed(w->sas, &silence, 0, 1, w->json, sizeof(w->json), err,
+				   sizeof(err)) == 0) {
+			pc_utterance utts[16];
+			int speakers = 0;
+			int n = pc_utt_parse(w->json, utts, 16, &speakers);
+			int i;
+
+			if (speakers > w->speakers_seen)
+				w->speakers_seen = speakers;
+			for (i = 0; i < n; ++i)
+				emit_utterance(w, utts[i].text, utts[i].speaker, utts[i].start,
+					       utts[i].end);
+		}
+		pc_pk_sas_close(w->sas);
+		w->sas = NULL;
+	}
+
 	if (w->streaming) {
 		char err[256];
 
@@ -742,6 +917,11 @@ static DWORD WINAPI worker_main(LPVOID param)
 		pc_roll_free(&w->vad_ring);
 	} else if (w->seg_len >= MIN_SPEECH_SAMPLES) {
 		transcribe_segment(w);
+	}
+
+	if (w->diar) {
+		pc_pk_diar_close(w->diar);
+		w->diar = NULL;
 	}
 
 	return 0;
