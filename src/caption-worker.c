@@ -96,6 +96,7 @@ struct pc_worker {
 	pc_speaker_bank bank;
 	int identity;
 	char bank_path[600];
+	char mode[48]; /* set once at setup, shown in the Status row */
 	CRITICAL_SECTION bank_lock; /* the UI reads/renames while the worker matches */
 	float last_identity_score;
 	pc_roll sas_ring;   /* recent audio for streaming utterance embeddings */
@@ -919,7 +920,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 	w->stream = pc_pk_stream_open(w->pk, w->language);
 	w->streaming = w->stream != NULL;
 	if (w->streaming) {
-		set_status(w, "streaming");
+		set_status(w, "waiting for speech");
 		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
 	} else {
 		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
@@ -942,7 +943,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 		if (w->sas) {
 			w->sas_mode = 1;
 			pc_roll_init(&w->sas_ring, (size_t)VAD_WINDOW_SECONDS * TARGET_RATE);
-			set_status(w, "speaker-attributed streaming");
+			set_status(w, "waiting for speech");
 			PC_LOG_INFO("worker: speaker-attributed streaming opened (latency %d)",
 				    w->diar_latency);
 		} else {
@@ -986,6 +987,14 @@ static DWORD WINAPI worker_main(LPVOID param)
 		return 0;
 	}
 	(void)max_out;
+
+	if (w->sas_mode)
+		snprintf(w->mode, sizeof(w->mode), "speaker-attributed streaming");
+	else if (w->streaming)
+		snprintf(w->mode, sizeof(w->mode), "streaming (EOU)");
+	else
+		snprintf(w->mode, sizeof(w->mode), "segmented%s%s", w->vad ? " + VAD" : "",
+			 (w->labels_enabled && w->diar) ? " + labels" : "");
 
 	while (!InterlockedCompareExchange(&w->stop, 0, 0)) {
 		uint32_t got;
@@ -1278,6 +1287,12 @@ void pc_worker_stop(pc_worker *w)
 const char *pc_worker_status(const pc_worker *w)
 {
 	return w ? w->status : "";
+}
+
+/* The mode the worker settled into (streaming, segmented + VAD + labels, ...). */
+const char *pc_worker_mode(const pc_worker *w)
+{
+	return w && w->mode[0] ? w->mode : "starting";
 }
 
 /* --- speaker bank access for the properties pane ------------------------ */

@@ -6,6 +6,8 @@
  * and transcription attach to filter_audio() later (tasks group 3/4).
  */
 
+#include <windows.h>
+
 #include <obs-module.h>
 #include <media-io/audio-io.h>
 #include <plugin-support.h>
@@ -20,6 +22,7 @@
 #include "model-manager.h"
 #include "model-store.h"
 #include "speaker-bank.h"
+#include "status-text.h"
 
 #define DEFAULT_TEXT_SOURCE "Parakeet Captions"
 #define TAP_CAPACITY_FRAMES (48000 * 4) /* 4 s at 48 kHz */
@@ -494,18 +497,15 @@ static const char *model_state_text(pc_local_state state)
 	}
 }
 
-static const char *download_state_text(pc_dl_state state)
+/* Adds an info row and states its colour explicitly: normal for neutral state,
+ * warning/error only for failures. */
+static void add_info(obs_properties_t *props, const char *name, const char *text, pc_severity sev)
 {
-	switch (state) {
-	case PC_DL_DONE:
-		return obs_module_text("DownloadDone");
-	case PC_DL_FAILED:
-		return obs_module_text("DownloadFailed");
-	case PC_DL_CANCELLED:
-		return obs_module_text("DownloadCancelled");
-	default:
-		return obs_module_text("DownloadRunning");
-	}
+	obs_property_t *p = obs_properties_add_text(props, name, text, OBS_TEXT_INFO);
+
+	obs_property_text_set_info_type(p, sev == PC_SEV_ERROR   ? OBS_TEXT_INFO_ERROR
+					   : sev == PC_SEV_WARNING ? OBS_TEXT_INFO_WARNING
+								   : OBS_TEXT_INFO_NORMAL);
 }
 
 static int catalogue_has(const char *name)
@@ -596,18 +596,93 @@ static const pc_model_entry *find_model(const char *name)
 	return NULL;
 }
 
+/* Selecting a different model changes which actions apply; recompute the
+ * buttons without waiting for the pane to be reopened. */
+/* Recomputes the model-manager buttons and the Download row in place. OBS
+ * rebuilds the widgets from the same properties object when a callback returns
+ * true, so updating the property objects here is what makes a started,
+ * cancelled or finished transfer visible without reopening the pane. */
+static void update_download_ui(obs_properties_t *props, struct caption_filter *f)
+{
+	pc_download *dl = pc_models_active();
+	bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
+	const char *selected = (f && f->settings)
+				       ? obs_data_get_string(f->settings, "model_download")
+				       : "";
+	const pc_model_entry *entry = find_model(selected);
+	bool present = selected && *selected &&
+		       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
+	obs_property_t *p;
+	char buf[620];
+	pc_severity sev;
+
+	if (dl) {
+		char message[400];
+
+		pc_download_message(dl, message, sizeof(message));
+		sev = pc_status_download(buf, sizeof(buf), 1, pc_download_state(dl),
+					 pc_download_bytes(dl), pc_download_total(dl), message);
+	} else {
+		sev = pc_status_download(buf, sizeof(buf), 0, PC_DL_RUNNING, 0, 0, "");
+	}
+
+	p = find_prop(props, "download_status");
+	if (p) {
+		obs_property_set_description(p, buf);
+		obs_property_text_set_info_type(p, sev == PC_SEV_ERROR   ? OBS_TEXT_INFO_ERROR
+						   : sev == PC_SEV_WARNING ? OBS_TEXT_INFO_WARNING
+									   : OBS_TEXT_INFO_NORMAL);
+	}
+
+	p = find_prop(props, "model_download_btn");
+	if (p)
+		obs_property_set_enabled(p, entry && !present && !downloading);
+	p = find_prop(props, "model_use_btn");
+	if (p)
+		obs_property_set_enabled(p, present);
+	p = find_prop(props, "model_cancel_btn");
+	if (p)
+		obs_property_set_enabled(p, downloading);
+}
+
+static bool model_selection_modified(obs_properties_t *props, obs_property_t *property,
+				     obs_data_t *settings)
+{
+	const char *selected = obs_data_get_string(settings, "model_download");
+	const pc_model_entry *entry = find_model(selected);
+	bool present = selected && *selected &&
+		       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
+	pc_download *dl = pc_models_active();
+	bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
+	obs_property_t *p;
+
+	UNUSED_PARAMETER(property);
+
+	p = find_prop(props, "model_download_btn");
+	if (p)
+		obs_property_set_enabled(p, entry && !present && !downloading);
+	p = find_prop(props, "model_use_btn");
+	if (p)
+		obs_property_set_enabled(p, present);
+	p = find_prop(props, "model_cancel_btn");
+	if (p)
+		obs_property_set_enabled(p, downloading);
+	return true;
+}
+
 static bool model_refresh_clicked(obs_properties_t *props, obs_property_t *property,
 				  void *data)
 {
+	struct caption_filter *f = data;
 	obs_property_t *list;
 
 	UNUSED_PARAMETER(property);
-	UNUSED_PARAMETER(data);
 
 	pc_models_refresh();
 	list = find_prop(props, "model_download");
 	if (list)
 		fill_model_list(list);
+	update_download_ui(props, f);
 	return true;
 }
 
@@ -619,7 +694,6 @@ static bool model_download_clicked(obs_properties_t *props, obs_property_t *prop
 	const pc_model_entry *entry;
 	char err[256] = {0};
 
-	UNUSED_PARAMETER(props);
 	UNUSED_PARAMETER(property);
 
 	if (!f || !f->settings)
@@ -632,6 +706,7 @@ static bool model_download_clicked(obs_properties_t *props, obs_property_t *prop
 
 	if (pc_model_local_state(entry->path, entry->sha256) == PC_LOCAL_PRESENT) {
 		PC_LOG_INFO("model %s is already downloaded and verified", entry->path);
+		update_download_ui(props, f);
 		return true;
 	}
 
@@ -640,18 +715,28 @@ static bool model_download_clicked(obs_properties_t *props, obs_property_t *prop
 			    (double)entry->size / 1048576.0, pc_model_licence(entry->path));
 	else
 		PC_LOG_INFO("download not started: %s", err);
+	update_download_ui(props, f);
 	return true;
 }
 
 static bool model_cancel_clicked(obs_properties_t *props, obs_property_t *property,
 				 void *data)
 {
-	UNUSED_PARAMETER(props);
+	struct caption_filter *f = data;
+	pc_download *dl = pc_models_active();
+	int i;
+
 	UNUSED_PARAMETER(property);
-	UNUSED_PARAMETER(data);
 
 	pc_models_cancel();
 	PC_LOG_INFO("download cancellation requested");
+
+	/* Give the worker a moment to notice so the rebuilt pane shows the
+	 * cancelled state rather than "running". */
+	for (i = 0; i < 50 && dl && pc_download_state(dl) == PC_DL_RUNNING; ++i)
+		Sleep(10);
+
+	update_download_ui(props, f);
 	return true;
 }
 
@@ -686,24 +771,7 @@ static bool model_use_clicked(obs_properties_t *props, obs_property_t *property,
 	return true;
 }
 
-static void download_status_text(char *buf, size_t len){
-	pc_download *dl = pc_models_active();
-	char message[400];
-	unsigned long long done, total;
 
-	if (!dl) {
-		snprintf(buf, len, "%s", obs_module_text("NoDownload"));
-		return;
-	}
-
-	pc_download_message(dl, message, sizeof(message));
-	done = pc_download_bytes(dl);
-	total = pc_download_total(dl);
-	snprintf(buf, len, "%s - %.1f / %.1f MB (%.0f%%) - %s", download_state_text(
-			 pc_download_state(dl)),
-		 (double)done / 1048576.0, (double)total / 1048576.0,
-		 total ? 100.0 * (double)done / (double)total : 0.0, message);
-}
 
 /* Speaker bank UI: a view of the worker's enrolled voices, plus rename and
  * merge. Both actions take the worker's bank lock and persist immediately. */
@@ -886,14 +954,7 @@ static bool labels_modified(obs_properties_t *props, obs_property_t *property,
 	return true;
 }
 
-static void capture_status_text(struct caption_filter *f, char *buf, size_t len)
-{
-	if (f && f->worker && f->active)
-		snprintf(buf, len, "\xE2\x97\x8F Capturing from %s",
-			 (f->source_name && *f->source_name) ? f->source_name : "source");
-	else
-		snprintf(buf, len, "\xE2\x97\x8B Not capturing");
-}
+
 
 static obs_properties_t *filter_get_properties(void *data)
 {
@@ -916,6 +977,15 @@ static obs_properties_t *filter_get_properties(void *data)
 		obs_property_list_add_string(component, obs_module_text("ComponentAuto"), "");
 		obs_property_list_add_string(component, "asr", "asr");
 		obs_property_set_long_description(component, obs_module_text("ComponentHelp"));
+		{
+			char dir[512];
+			char folder[620];
+
+			pc_models_dir(dir, sizeof(dir));
+			snprintf(folder, sizeof(folder), "%s: %s",
+				 obs_module_text("ModelFolderLabel"), dir);
+			add_info(g, "model_dir", folder, PC_SEV_NORMAL);
+		}
 		obs_properties_add_group(props, "group_model", obs_module_text("GroupModel"),
 					 OBS_GROUP_NORMAL, g);
 	}
@@ -1016,6 +1086,7 @@ static obs_properties_t *filter_get_properties(void *data)
 					       obs_module_text("ModelDownloadList"),
 					       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		fill_model_list(list);
+		obs_property_set_modified_callback(list, model_selection_modified);
 
 		refresh = obs_properties_add_button2(g, "model_refresh",
 						     obs_module_text("ModelRefresh"),
@@ -1033,31 +1104,46 @@ static obs_properties_t *filter_get_properties(void *data)
 		obs_property_set_enabled(refresh, true);
 		obs_property_set_enabled(cancel, downloading);
 		obs_property_set_enabled(use, present);
-		obs_property_set_enabled(download, entry && !present);
+		obs_property_set_enabled(download, entry && !present && !downloading);
 
 		obs_properties_add_group(props, "group_models", obs_module_text("GroupModels"),
 					 OBS_GROUP_NORMAL, g);
 	}
 
-	/* Status --------------------------------------------------------------- */
+	/* Status: four labelled rows, colour only for failures ----------------- */
 	{
 		obs_properties_t *g = obs_properties_create();
-		char dir[512];
-		char line[600];
+		char line[620];
+		pc_download *dl = pc_models_active();
+		pc_severity sev;
 
-		capture_status_text(f, line, sizeof(line));
-		obs_properties_add_text(g, "capture_state", line, OBS_TEXT_INFO);
-		obs_properties_add_text(g, "status",
-					(f && f->worker) ? pc_worker_status(f->worker)
-							 : obs_module_text("StatusIdle"),
-					OBS_TEXT_INFO);
+		pc_status_capture(line, sizeof(line), f && f->worker && f->active,
+				  f ? f->source_name : NULL);
+		add_info(g, "capture_state", line, PC_SEV_NORMAL);
 
-		download_status_text(buf, sizeof(buf));
-		obs_properties_add_text(g, "download_status", buf, OBS_TEXT_INFO);
+		if (f && f->worker)
+			snprintf(line, sizeof(line), "Mode: %s", pc_worker_mode(f->worker));
+		else
+			snprintf(line, sizeof(line), "Mode: -");
+		add_info(g, "mode_state", line, PC_SEV_NORMAL);
 
-		pc_models_dir(dir, sizeof(dir));
-		snprintf(buf, sizeof(buf), "%s: %s", obs_module_text("ModelDirectory"), dir);
-		obs_properties_add_text(g, "model_dir", buf, OBS_TEXT_INFO);
+		if (f && f->worker)
+			snprintf(line, sizeof(line), "Status: %s", pc_worker_status(f->worker));
+		else
+			snprintf(line, sizeof(line), "Status: %s", obs_module_text("StatusIdle"));
+		add_info(g, "status", line, PC_SEV_NORMAL);
+
+		if (dl) {
+			char message[400];
+
+			pc_download_message(dl, message, sizeof(message));
+			sev = pc_status_download(buf, sizeof(buf), 1, pc_download_state(dl),
+						 pc_download_bytes(dl), pc_download_total(dl),
+						 message);
+		} else {
+			sev = pc_status_download(buf, sizeof(buf), 0, PC_DL_RUNNING, 0, 0, "");
+		}
+		add_info(g, "download_status", buf, sev);
 
 		obs_properties_add_group(props, "group_status", obs_module_text("GroupStatus"),
 					 OBS_GROUP_NORMAL, g);

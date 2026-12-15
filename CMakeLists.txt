@@ -37,7 +37,7 @@ endif()
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
                                            src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c src/model-catalog.c
                                            src/model-store.c src/model-download.c src/sha256.c
-                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c src/speaker-map.c src/speaker-bank.c
+                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c src/speaker-map.c src/speaker-bank.c src/status-text.c
                                            src/srt-writer.c src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.
@@ -70,9 +70,13 @@ add_custom_target(check-api
                   COMMAND parakeet-caption-rolling-tests
                   COMMAND parakeet-caption-speaker-tests
                   COMMAND parakeet-caption-speaker-bank-tests
+                  COMMAND parakeet-caption-status-tests
                   DEPENDS parakeet-caption-api-tests parakeet-caption-attrib-parse-tests
                           parakeet-caption-rolling-tests parakeet-caption-speaker-tests
-                          parakeet-caption-speaker-bank-tests)
+                          parakeet-caption-speaker-bank-tests parakeet-caption-status-tests)
+
+add_executable(parakeet-caption-status-tests tests/status-text-test.c src/status-text.c)
+target_include_directories(parakeet-caption-status-tests PRIVATE src)
 
 add_executable(parakeet-caption-speaker-bank-tests
                tests/speaker-bank-test.c src/speaker-bank.c)

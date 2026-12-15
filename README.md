@@ -281,14 +281,22 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
   are disabled until **Speaker labels** is ticked, and say they are optional.
 - Sliders state their range in the label ("Caption lines (1-5)", "SRT offset
   (seconds, -30 to 30)").
-- Optional paths say so: leaving **parakeet.dll** blank uses the bundled
-  runtime, and the VAD, diarization and speaker encoder fields fall back to the
-  bundle's components.
-- **Status** shows whether captions are being captured and from which source,
-  the worker's state, download progress while a transfer runs, and the model
-  folder. Internal ABI versions are not shown; they are written to the OBS log.
-- **Model manager** enables its buttons only when they apply: Cancel while a
-  transfer runs, Use when the selection is on disk, Download otherwise.
+- Optional paths say what blank does: **parakeet.dll** uses the bundled runtime,
+  **VAD** uses the bundle's VAD component or the energy gate, diarization and
+  speaker encoder use the bundle's components, and an empty **Subtitles** path
+  writes no SRT.
+- **Status** is four labelled rows: `Capture:` (● Active (source) / ○
+  Inactive), `Mode:` (streaming (EOU), speaker-attributed streaming, or
+  segmented with + VAD / + labels), `Status:` (the worker's state) and
+  `Download:` (Idle, Running with MB and %, Cancelled … resumable, Done, or
+  Failed with the reason). Only failures use warning/error colour. Internal ABI
+  versions are not shown; they are written to the OBS log.
+- The model folder is shown in the **Model** group, beside the model path.
+- **Model manager** enables its buttons only when they apply, and updates them
+  in place when the selection changes or a transfer starts, is cancelled or
+  completes: Cancel while running, Use when the selection is on disk, Download
+  otherwise. Progress is a snapshot — press **Refresh list** to sample it again
+  while a transfer runs.
 - Known limitation: native `obs_properties` stacks buttons vertically, so the
   model-manager actions cannot be laid out in one row.
 

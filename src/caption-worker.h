@@ -35,6 +35,10 @@ void pc_worker_stop(pc_worker *worker);
 /* Human-readable state for the properties pane (may be a load error). */
 const char *pc_worker_status(const pc_worker *worker);
 
+/* Mode the worker settled into: streaming (EOU), speaker-attributed streaming,
+ * or segmented with optional VAD and labels. Never NULL. */
+const char *pc_worker_mode(const pc_worker *worker);
+
 /* Speaker bank access for the properties pane. Safe to call from the UI while
  * the worker is matching; the worker takes the same lock. */
 int pc_worker_speaker_count(pc_worker *worker);
