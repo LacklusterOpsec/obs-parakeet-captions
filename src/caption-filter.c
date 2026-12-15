@@ -969,6 +969,7 @@ static obs_properties_t *filter_get_properties(void *data)
 
 		obs_properties_add_path(g, "model_path", obs_module_text("ModelPath"),
 					OBS_PATH_FILE, obs_module_text("ModelFilter"), NULL);
+		add_info(g, "model_path_hint", obs_module_text("ModelPathHint"), PC_SEV_NORMAL);
 		obs_properties_add_path(g, "library_path", obs_module_text("LibraryPath"),
 					OBS_PATH_FILE, obs_module_text("LibraryFilter"), NULL);
 		component = obs_properties_add_list(g, "model_component",
