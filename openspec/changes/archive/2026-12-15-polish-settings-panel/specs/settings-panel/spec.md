@@ -58,6 +58,14 @@ when blank.
 Download, cancel and "use selected" SHALL be enabled only when their
 preconditions hold, across the selection and transfer states.
 
+#### Scenario: Nothing downloading
+- **WHEN** no transfer is running
+- **THEN** Cancel download is disabled
+
+#### Scenario: Selected model absent
+- **WHEN** the selected catalogue entry is not on disk
+- **THEN** "Use selected model" is disabled
+
 #### Scenario: Downloaded entry selected
 - **WHEN** the selected catalogue entry is already on disk
 - **THEN** Download is disabled and "Use selected model" is enabled
