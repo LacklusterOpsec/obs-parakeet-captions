@@ -8,6 +8,9 @@ Native OBS plugin for live captions transcribed locally by
 > `parakeet.dll` (ABI 11), writes word-by-word captions to a text source, and
 > downloads models from inside OBS. The runtime is bundled, so it coexists with
 > other plugins that ship `ggml.dll`.
+>
+> **Tested on:** Windows 11 x64, OBS Studio 33.0.3, NVIDIA GeForce RTX 5060 Ti,
+> with both the CUDA 13.5.1 and CUDA 12.9.2 runtime variants.
 
 ## What it is
 
@@ -27,8 +30,8 @@ Native OBS plugin for live captions transcribed locally by
 | OBS Studio 33.0.3 | pinned; a different major needs a rebuild |
 | Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 — **build only** |
 | CMake 3.28+ | the VS-bundled CMake works — **build only** |
-| CUDA Toolkit 13.5 | **build only**; the released package ships the CUDA runtime DLLs |
-| NVIDIA driver | only for the CUDA backend; a driver from the 13.x line is required at runtime |
+| CUDA Toolkit 12.9.x / 13.5.x | **build only**, for the corresponding runtime variant (`cuda12.9` / `cuda13.5`); the released packages ship the CUDA runtime DLLs |
+| NVIDIA driver | CUDA 13.x (R580+) for `cuda13.5`, or CUDA 12.x (Windows 528.33+) for `cuda12.9`; see [CUDA compatibility](#cuda-compatibility) |
 | A GGUF model | download it in **Open model manager…**, or point **Model** at a local file |
 | Optional: VAD model | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
 | Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker attribution |
