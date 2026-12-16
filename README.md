@@ -1,8 +1,7 @@
 # obs-parakeet-captions
 
 Native OBS plugin for live captions transcribed locally by
-[parakeet.cpp](https://github.com/mudler/parakeet.cpp). Successor to
-`parakeet-caption-bridge`, which stays as a separate CLI/non-OBS tool.
+[parakeet.cpp](https://github.com/mudler/parakeet.cpp).
 
 > **Status: working.** The filter transcribes in-process with
 > `parakeet.dll` (ABI 11), writes word-by-word captions to a text source, and
