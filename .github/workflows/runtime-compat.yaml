@@ -8,6 +8,10 @@ name: Runtime Compatibility
 # no GPU, so verification checks the embedded architectures rather than running
 # inference; dispatch with a self-hosted GPU runner label for an on-device run.
 
+# Manual only: GitHub-hosted Windows runners are too slow for the 7–10 arch
+# CUDA fatbin build (a 7-arch leg ran >3 hours). Dispatch on a self-hosted
+# Windows runner for real-device builds, or leave runner as windows-2022 for
+# an eventual cloud run.
 on:
   workflow_dispatch:
     inputs:
@@ -21,30 +25,6 @@ on:
         required: false
         default: true
         type: boolean
-  pull_request:
-    paths:
-      - "native/runtime/**"
-      - "native/build-runtime.ps1"
-      - "native/fetch-runtime.ps1"
-      - "native/toolchain.ps1"
-      - "native/check-cuda-arch.ps1"
-      - "native/package.ps1"
-      - "cmake/copy-runtime.cmake"
-      - "CMakeLists.txt"
-      - ".github/workflows/runtime-compat.yaml"
-  push:
-    branches:
-      - main
-    paths:
-      - "native/runtime/**"
-      - "native/build-runtime.ps1"
-      - "native/fetch-runtime.ps1"
-      - "native/toolchain.ps1"
-      - "native/check-cuda-arch.ps1"
-      - "native/package.ps1"
-      - "cmake/copy-runtime.cmake"
-      - "CMakeLists.txt"
-      - ".github/workflows/runtime-compat.yaml"
 
 permissions:
   contents: read

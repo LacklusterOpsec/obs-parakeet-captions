@@ -107,11 +107,14 @@ pwsh -File native/check-cuda-arch.ps1 -Dll native\runtime\build\cuda13.5\bin\pkc
 ```
 
 The check prints the embedded cubins/PTX and fails if any requested
-architecture is missing. The **Runtime Compatibility** GitHub workflow builds
-both variants in a matrix, verifies each fatbin, builds the plugin, and
-packages `obs-parakeet-captions-cuda12.9.zip` and
-`obs-parakeet-captions-cuda13.5.zip`. Dispatch it with a self-hosted GPU runner
-label for an on-device run. The CPU path is compiled with `/arch:AVX2`.
+architecture is missing. The **Runtime Compatibility** GitHub workflow is
+manual (`workflow_dispatch`): dispatch it with a self-hosted Windows GPU runner
+label for real-device builds; it builds both variants in a matrix, verifies
+each fatbin, builds the plugin, and optionally uploads
+`obs-parakeet-captions-cuda12.9.zip` and
+`obs-parakeet-captions-cuda13.5.zip`. It is not triggered on push because a
+GitHub-hosted 4-core Windows runner took over 3 hours for one 7-arch fatbin.
+The CPU path is compiled with `/arch:AVX2`.
 
 ### Realtime EOU latency
 
