@@ -32,6 +32,8 @@
 #include <obs-frontend-api.h>
 
 extern "C" {
+#include <obs-module.h>
+
 #include "caption-worker.h"
 #include "model-catalog.h"
 #include "model-download.h"
@@ -44,6 +46,11 @@ namespace {
 
 enum ModelColumn { ColName = 0, ColFamily, ColSize, ColLicence, ColState, ColCount };
 enum { MaxCatalogueRows = 256 };
+
+QString ui_text(const char *key)
+{
+	return QString::fromUtf8(obs_module_text(key));
+}
 
 QString family_of(const QString &filename)
 {
@@ -76,26 +83,26 @@ QString state_text(const QString &name, const QString &downloading_for, int prog
 		   const QString &current_model)
 {
 	if (!downloading_for.isEmpty() && downloading_for == name)
-		return QString("downloading %1%").arg(progress_pct);
+		return ui_text("ModelStateDownloading").arg(progress_pct);
 
 	pc_local_state state = pc_model_local_brief(name.toUtf8().constData());
 	QString text;
 	switch (state) {
 	case PC_LOCAL_PRESENT:
-		text = "downloaded";
+		text = ui_text("ModelPresent");
 		break;
 	case PC_LOCAL_PARTIAL:
-		text = "partial, resumable";
+		text = ui_text("ModelPartial");
 		break;
 	case PC_LOCAL_MISMATCH:
-		text = "digest mismatch";
+		text = ui_text("ModelMismatch");
 		break;
 	default:
-		text = "not downloaded";
+		text = ui_text("ModelMissing");
 		break;
 	}
 	if (!current_model.isEmpty() && current_model == name)
-		text += " - in use";
+		text += ui_text("ModelStateInUseSuffix");
 	return text;
 }
 
@@ -179,7 +186,7 @@ static ManagerDialog *g_dialog = nullptr;
 ManagerDialog::ManagerDialog(const pc_manager_hooks &h, QWidget *parent)
 	: QDialog(parent), hooks(h)
 {
-	setWindowTitle("Parakeet Captions - Models and Speakers");
+	setWindowTitle(ui_text("ModelManagerTitle"));
 	setMinimumSize(820, 520);
 	resize(1080, 640);
 	setAttribute(Qt::WA_DeleteOnClose);
@@ -189,8 +196,8 @@ ManagerDialog::ManagerDialog(const pc_manager_hooks &h, QWidget *parent)
 	QWidget *speakers_page = new QWidget;
 	build_models_tab(models_page);
 	build_speakers_tab(speakers_page);
-	tabs->addTab(models_page, "Models");
-	tabs->addTab(speakers_page, "Speakers");
+	tabs->addTab(models_page, ui_text("ModelManagerTabModels"));
+	tabs->addTab(speakers_page, ui_text("ModelManagerTabSpeakers"));
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(tabs);
@@ -273,9 +280,9 @@ void ManagerDialog::build_models_tab(QWidget *page)
 
 	auto *filter_row = new QHBoxLayout;
 	filter_edit = new QLineEdit;
-	filter_edit->setPlaceholderText("Filter models by name, family or licence");
+	filter_edit->setPlaceholderText(ui_text("ModelFilterPlaceholder"));
 	filter_edit->setClearButtonEnabled(true);
-	btn_refresh = new QPushButton("Refresh list");
+	btn_refresh = new QPushButton(ui_text("ModelRefresh"));
 	filter_row->addWidget(filter_edit, 1);
 	filter_row->addWidget(btn_refresh);
 	layout->addLayout(filter_row);
@@ -289,7 +296,9 @@ void ManagerDialog::build_models_tab(QWidget *page)
 	layout->addWidget(catalogue_note);
 
 	models = new QTableWidget(0, ColCount);
-	models->setHorizontalHeaderLabels({"Model", "Family", "Size", "Licence", "State"});
+	models->setHorizontalHeaderLabels({ui_text("ModelColumnModel"), ui_text("ModelColumnFamily"),
+					  ui_text("ModelColumnSize"), ui_text("ModelColumnLicence"),
+					  ui_text("ModelColumnState")});
 	models->setSelectionBehavior(QAbstractItemView::SelectRows);
 	models->setSelectionMode(QAbstractItemView::SingleSelection);
 	models->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -304,9 +313,9 @@ void ManagerDialog::build_models_tab(QWidget *page)
 		[this]() { on_selection_changed(); });
 
 	auto *row = new QHBoxLayout;
-	btn_download = new QPushButton("Download");
-	btn_cancel = new QPushButton("Cancel");
-	btn_use = new QPushButton("Use selected model");
+	btn_download = new QPushButton(ui_text("ModelDownloadAction"));
+	btn_cancel = new QPushButton(ui_text("ModelCancelAction"));
+	btn_use = new QPushButton(ui_text("ModelUseButton"));
 	row->addWidget(btn_download);
 	row->addWidget(btn_cancel);
 	row->addWidget(btn_use);
@@ -341,7 +350,8 @@ void ManagerDialog::build_speakers_tab(QWidget *page)
 	layout->addWidget(speakers_note);
 
 	speakers = new QTableWidget(0, 3);
-	speakers->setHorizontalHeaderLabels({"Name", "Samples", "Last match"});
+	speakers->setHorizontalHeaderLabels({ui_text("SpeakerColumnName"), ui_text("SpeakerColumnSamples"),
+					     ui_text("SpeakerColumnScore")});
 	speakers->setSelectionBehavior(QAbstractItemView::SelectRows);
 	speakers->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	speakers->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
@@ -355,7 +365,7 @@ void ManagerDialog::build_speakers_tab(QWidget *page)
 		[this]() { update_merge_button(); });
 
 	auto *row = new QHBoxLayout;
-	btn_merge = new QPushButton("Merge selected into the upper one");
+	btn_merge = new QPushButton(ui_text("SpeakerMergeUpper"));
 	row->addWidget(btn_merge);
 	row->addStretch(1);
 	layout->addLayout(row);
@@ -446,16 +456,16 @@ void ManagerDialog::update_catalogue_note()
 
 	if (count == 0) {
 		if (loading)
-			note = "Fetching the model list...";
+			note = ui_text("CatalogueLoading");
 		else if (!err.isEmpty())
-			note = QString("Model list unavailable: %1. Local files are still listed.")
+			note = ui_text("ModelListUnavailable")
 				       .arg(err);
 		else
-			note = "The model list is empty. Local files are still listed.";
+			note = ui_text("ModelListEmpty");
 	} else if (loading) {
-		note = "Refreshing the model list...";
+		note = ui_text("ModelListRefreshing");
 	} else if (!err.isEmpty()) {
-		note = QString("Model list may be stale: %1").arg(err);
+		note = ui_text("ModelListStale").arg(err);
 	} else {
 		visible = false;
 	}
@@ -544,8 +554,8 @@ void ManagerDialog::update_applied()
 	if (path == shown_applied)
 		return;
 	shown_applied = path;
-	applied_label->setText(path.isEmpty() ? QString("Using: (no model set)")
-					      : QString("Using: %1").arg(path));
+	applied_label->setText(path.isEmpty() ? ui_text("ModelUsingNone")
+					      : ui_text("ModelUsing").arg(path));
 }
 
 void ManagerDialog::update_progress()
@@ -555,7 +565,7 @@ void ManagerDialog::update_progress()
 	pc_severity sev;
 
 	if (!start_error.isEmpty() && (!dl || pc_download_state(dl) != PC_DL_RUNNING)) {
-		progress_label->setText(QString("Download: not started - %1").arg(start_error));
+		progress_label->setText(ui_text("ModelDownloadNotStarted").arg(start_error));
 		progress_label->setStyleSheet("color: #e05555;");
 		progress_bar->setVisible(false);
 		return;
@@ -625,7 +635,7 @@ void ManagerDialog::on_download()
 			       sizeof(err))) {
 		start_error.clear();
 	} else {
-		start_error = QString::fromUtf8(err[0] ? err : "could not start the download");
+		start_error = err[0] ? QString::fromUtf8(err) : ui_text("ModelDownloadStartFailed");
 	}
 	update_progress();
 	update_models_state();
@@ -716,12 +726,8 @@ void ManagerDialog::refresh_speakers()
 	}
 	updating_speakers = false;
 
-	speakers_note->setText(count == 0
-				       ? "No voices learned yet. Enable Speaker labels with a "
-					 "diarization model and the filter will enrol voices as "
-					 "it hears them."
-				       : "Double-click a name to rename it. Select two rows and "
-					 "Merge to combine them; the upper row is kept.");
+	speakers_note->setText(count == 0 ? ui_text("SpeakerManagerEmpty")
+					  : ui_text("SpeakerManagerNote"));
 	update_merge_button();
 }
 
