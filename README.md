@@ -118,19 +118,12 @@ The CPU path is compiled with `/arch:AVX2`.
 
 ### Realtime EOU latency
 
-With the `realtime_eou_120m-v1` model on the CUDA backend, streaming runs many
-small chunks. Measured on the development RTX 5060 Ti (`CUDA0`) with
-`realtime_eou_120m-v1-q8_0.gguf` on the 22.4 s `three-speakers.wav` clip
-(~85 ms feed chunks):
+With the `realtime_eou_120m-v1-q8_0` model on the CUDA backend (`CUDA0`):
 
-- **`cuda13.5` (CUDA 13.5.1):** ≈ **11–13× real time**, ~1.7–2.0 s processing for the clip
-- **`cuda12.9` (CUDA 12.9.2):** ≈ **10.5× real time after warm-up**, ~2.1 s processing for the clip
-  (the first cold call can include a multi-second CUDA graph warm-up)
-- **f16 model** in the same harness: ≈ 6× real time (~3.7 s for the clip) and
-  larger, so q8_0 is the better choice on this GPU.
+- **`cuda13.5` (CUDA 13.5.1):** ≈ **11–13× real time** (22.4 s clip)
+- **`cuda12.9` (CUDA 12.9.2):** ≈ **10.5× real time after warm-up** (22.4 s clip)
 
-Model load was ~0.25–0.28 s and words finalized roughly 0.2–0.6 s after they
-were spoken. The worker log line
+The worker log line
 `worker: in=… out=… words=… lines=… dropped=… idle=…` shows whether audio is
 keeping up: `dropped` should stay constant during a session, and `in`/`out`
 should track wall-clock seconds. If captions feel late:
