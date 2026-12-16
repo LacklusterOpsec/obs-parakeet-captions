@@ -62,8 +62,9 @@ own build.
 
 The runtime directory also carries the DLLs it depends on outside the build
 tree: `cublas64_13`, `cublasLt64_13`, `cudart64_13` (CUDA toolkit) and
-`vcomp140` (MSVC OpenMP). Together that is roughly **580 MB**, dominated by
-`cublasLt64_13.dll` (476 MB), so the release package is large by design.
+`vcomp140` (MSVC OpenMP). Together with the portable fatbin that is roughly
+**720 MB**, dominated by `cublasLt64_13.dll` (476 MB), so the release package is
+large by design.
 
 ### CUDA compatibility
 
@@ -324,11 +325,11 @@ after the filter (set a negative offset for a recording that began later).
 pwsh -File native/package.ps1
 ```
 
-Produces `dist\obs-parakeet-captions.zip` (~433 MB) containing the plugin, the
+Produces `dist\obs-parakeet-captions.zip` (~547 MB) containing the plugin, the
 locale data, and the complete runtime under
-`data\obs-plugins\obs-parakeet-captions\bin\` (installed size ~580 MB, dominated
-by `cublasLt64_13.dll`). Extract it into the OBS installation root; no models
-are included.
+`data\obs-plugins\obs-parakeet-captions\bin\` (installed size ~720 MB,
+dominated by `cublasLt64_13.dll`). Extract it into the OBS installation root; no
+models are included.
 
 ## Settings pane
 

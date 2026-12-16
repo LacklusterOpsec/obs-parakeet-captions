@@ -26,6 +26,7 @@ $build = Join-Path $root "build_x64\$Configuration"
 $dll = Join-Path $build "obs-parakeet-captions.dll"
 $locale = Join-Path $root "build_x64\rundir\$Configuration\obs-parakeet-captions\locale"
 $runtime = Join-Path $root "build_x64\rundir\$Configuration\obs-parakeet-captions\bin"
+$runtimeSource = Join-Path $root "native\runtime\build\bin"
 $dist = Join-Path $root "dist"
 
 if (-not $SkipBuild) {
@@ -36,6 +37,14 @@ if (-not $SkipBuild) {
 
 if (-not (Test-Path $dll)) { throw "missing $dll" }
 if (-not (Test-Path $locale)) { throw "missing $locale" }
+
+# The plugin's post-build step copies the runtime, but a runtime rebuilt after
+# the last plugin build would otherwise leave a stale pkc_ggml-cuda.dll in the
+# rundir (and in the zip). Refresh it here when the runtime build tree exists.
+if (Test-Path $runtimeSource) {
+    New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+    Copy-Item (Join-Path $runtimeSource "*.dll") $runtime -Force
+}
 
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 
