@@ -452,6 +452,11 @@ Capabilities live under `openspec/specs/`: `bundled-runtime`,
 dialog capabilities added by `custom-model-manager`. Completed changes move to
 `openspec/changes/archive/`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for requirements, build/runtime/package
+steps, OBS smoke testing, CI notes and security reporting.
+
 ## Layout
 
 ```

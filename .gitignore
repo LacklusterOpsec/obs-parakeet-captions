@@ -19,7 +19,7 @@
 !CMakePresets.json
 !LICENSE
 !README.md
-!AGENTS.md
+!CONTRIBUTING.md
 
 # Exclude lock files
 *.lock.json
