@@ -11,7 +11,7 @@
             "hidden": true,
             "cacheVariables": {
                 "ENABLE_FRONTEND_API": false,
-                "ENABLE_QT": false
+                "ENABLE_QT": true
             }
         },
         {
@@ -72,7 +72,8 @@
                 "deprecated": true
             },
             "cacheVariables": {
-                "ENABLE_FRONTEND_API": true
+                "ENABLE_FRONTEND_API": true,
+                "Qt6_DIR": "${sourceDir}/.deps/obs-studio-33.0.3/.deps/obs-deps-qt6-2026-10-23-x64/lib/cmake/Qt6"
             }
         },
         {

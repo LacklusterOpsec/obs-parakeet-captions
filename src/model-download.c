@@ -418,6 +418,11 @@ void pc_download_cancel(pc_download *dl)
 		InterlockedExchange(&dl->cancel, 1);
 }
 
+const char *pc_download_filename(const pc_download *dl)
+{
+	return dl ? dl->filename : "";
+}
+
 pc_dl_state pc_download_state(const pc_download *dl)
 {
 	pc_dl_state state;

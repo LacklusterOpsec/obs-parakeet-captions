@@ -23,6 +23,7 @@
 #include "model-store.h"
 #include "speaker-bank.h"
 #include "status-text.h"
+#include "manager-dialog.h"
 
 #define DEFAULT_TEXT_SOURCE "Parakeet Captions"
 #define TAP_CAPACITY_FRAMES (48000 * 4) /* 4 s at 48 kHz */
@@ -264,6 +265,9 @@ static void filter_destroy(void *data)
 		    (unsigned long long)f->callbacks,
 		    (unsigned long long)f->frames_seen);
 
+	/* Close the model manager before stopping the worker it reads. */
+	pc_manager_dialog_filter_gone(f);
+
 	filter_clear_text(f);
 	filter_stop_worker(f);
 	pc_ring_destroy(f->ring);
@@ -483,20 +487,6 @@ static bool enum_text_sources(void *param, obs_source_t *source)
 	return true;
 }
 
-static const char *model_state_text(pc_local_state state)
-{
-	switch (state) {
-	case PC_LOCAL_PRESENT:
-		return obs_module_text("ModelPresent");
-	case PC_LOCAL_PARTIAL:
-		return obs_module_text("ModelPartial");
-	case PC_LOCAL_MISMATCH:
-		return obs_module_text("ModelMismatch");
-	default:
-		return obs_module_text("ModelMissing");
-	}
-}
-
 /* Adds an info row and states its colour explicitly: normal for neutral state,
  * warning/error only for failures. */
 static void add_info(obs_properties_t *props, const char *name, const char *text, pc_severity sev)
@@ -508,400 +498,94 @@ static void add_info(obs_properties_t *props, const char *name, const char *text
 								   : OBS_TEXT_INFO_NORMAL);
 }
 
-static int catalogue_has(const char *name)
-{
-	int i, count = pc_models_count();
+/* --- Model manager dialog entry point ---------------------------------- */
 
-	for (i = 0; i < count; ++i) {
-		const pc_model_entry *entry = pc_models_entry(i);
-		if (entry && strcmp(entry->path, name) == 0)
-			return 1;
-	}
-	return 0;
+static void filter_apply_model(void *user, const char *full_path)
+{
+	struct caption_filter *f = user;
+
+	if (!f || !f->settings || !full_path)
+		return;
+	obs_data_set_string(f->settings, "model_path", full_path);
+	obs_source_update(f->source, f->settings);
+	PC_LOG_INFO("filter id=%s: model manager selected '%s'", f->id, full_path);
 }
 
-/* The list is rebuilt from the cached catalogue plus the model directory: no
- * network and no hashing, so it stays instant even with 82 entries. Local files
- * are listed even when the catalogue failed, and a catalogue failure is shown
- * as a trailing, non-selectable row rather than replacing the list. */
-static obs_property_t *find_prop(obs_properties_t *props, const char *name);
-
-static void fill_model_list(obs_property_t *list)
+static void *filter_get_worker(void *user)
 {
-	pc_local_file locals[128];
-	int i, count = pc_models_count();
-	int added = 0;
-	int loading = pc_models_is_loading();
-	const char *err = pc_models_error();
-
-	obs_property_list_clear(list);
-	for (i = 0; i < count; ++i) {
-		const pc_model_entry *entry = pc_models_entry(i);
-		char label[420];
-
-		if (!entry)
-			continue;
-		snprintf(label, sizeof(label), "%s - %.0f MB - %s - %s", entry->path,
-			 (double)entry->size / 1048576.0, pc_model_licence(entry->path),
-			 model_state_text(pc_model_local_brief(entry->path)));
-		obs_property_list_add_string(list, label, entry->path);
-		added++;
-	}
-
-	{
-		int local_count = pc_model_local_files(locals, 128);
-
-		for (i = 0; i < local_count; ++i) {
-			char label[420];
-
-			if (catalogue_has(locals[i].name))
-				continue;
-			snprintf(label, sizeof(label), "%s - %.0f MB - %s - local file",
-				 locals[i].name, (double)locals[i].size / 1048576.0,
-				 pc_model_licence(locals[i].name));
-			obs_property_list_add_string(list, label, locals[i].name);
-			added++;
-		}
-	}
-
-	if (!added) {
-		char label[300];
-
-		if (loading)
-			snprintf(label, sizeof(label), "%s",
-				 obs_module_text("CatalogueLoading"));
-		else
-			snprintf(label, sizeof(label), "%s",
-				 obs_module_text("CatalogueUnavailable"));
-		obs_property_list_add_string(list, label, "");
-	} else if (!loading && err && *err) {
-		char label[400];
-
-		snprintf(label, sizeof(label), obs_module_text("CatalogueOfflineList"), err);
-		obs_property_list_add_string(list, label, "");
-	}
+	struct caption_filter *f = user;
+	return f ? f->worker : NULL;
 }
 
-static const pc_model_entry *find_model(const char *name)
+static const char *filter_get_model_path(void *user)
 {
-	int i, count = pc_models_count();
-
-	if (!name || !*name)
-		return NULL;
-	for (i = 0; i < count; ++i) {
-		const pc_model_entry *entry = pc_models_entry(i);
-		if (entry && strcmp(entry->path, name) == 0)
-			return entry;
-	}
-	return NULL;
+	struct caption_filter *f = user;
+	return (f && f->model_path[0]) ? f->model_path : "";
 }
 
-/* Selecting a different model changes which actions apply; recompute the
- * buttons without waiting for the pane to be reopened. */
-/* Recomputes the model-manager buttons and the Download row in place. OBS
- * rebuilds the widgets from the same properties object when a callback returns
- * true, so updating the property objects here is what makes a started,
- * cancelled or finished transfer visible without reopening the pane. */
-static void update_download_ui(obs_properties_t *props, struct caption_filter *f)
+static bool open_model_manager_clicked(obs_properties_t *props, obs_property_t *property,
+				       void *data)
 {
-	pc_download *dl = pc_models_active();
-	bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
-	const char *selected = (f && f->settings)
-				       ? obs_data_get_string(f->settings, "model_download")
-				       : "";
-	const pc_model_entry *entry = find_model(selected);
-	bool present = selected && *selected &&
-		       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
-	obs_property_t *p;
-	char buf[620];
-	pc_severity sev;
-
-	if (dl) {
-		char message[400];
-
-		pc_download_message(dl, message, sizeof(message));
-		sev = pc_status_download(buf, sizeof(buf), 1, pc_download_state(dl),
-					 pc_download_bytes(dl), pc_download_total(dl), message);
-	} else {
-		sev = pc_status_download(buf, sizeof(buf), 0, PC_DL_RUNNING, 0, 0, "");
-	}
-
-	p = find_prop(props, "download_status");
-	if (p) {
-		obs_property_set_description(p, buf);
-		obs_property_text_set_info_type(p, sev == PC_SEV_ERROR   ? OBS_TEXT_INFO_ERROR
-						   : sev == PC_SEV_WARNING ? OBS_TEXT_INFO_WARNING
-									   : OBS_TEXT_INFO_NORMAL);
-	}
-
-	p = find_prop(props, "model_download_btn");
-	if (p)
-		obs_property_set_enabled(p, entry && !present && !downloading);
-	p = find_prop(props, "model_use_btn");
-	if (p)
-		obs_property_set_enabled(p, present);
-	p = find_prop(props, "model_cancel_btn");
-	if (p)
-		obs_property_set_enabled(p, downloading);
-}
-
-static bool model_selection_modified(obs_properties_t *props, obs_property_t *property,
-				     obs_data_t *settings)
-{
-	const char *selected = obs_data_get_string(settings, "model_download");
-	const pc_model_entry *entry = find_model(selected);
-	bool present = selected && *selected &&
-		       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
-	pc_download *dl = pc_models_active();
-	bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
-	obs_property_t *p;
-
-	UNUSED_PARAMETER(property);
-
-	p = find_prop(props, "model_download_btn");
-	if (p)
-		obs_property_set_enabled(p, entry && !present && !downloading);
-	p = find_prop(props, "model_use_btn");
-	if (p)
-		obs_property_set_enabled(p, present);
-	p = find_prop(props, "model_cancel_btn");
-	if (p)
-		obs_property_set_enabled(p, downloading);
-	return true;
-}
-
-static bool model_refresh_clicked(obs_properties_t *props, obs_property_t *property,
-				  void *data)
-{
-	struct caption_filter *f = data;
-	obs_property_t *list;
-
-	UNUSED_PARAMETER(property);
-
-	pc_models_refresh();
-	list = find_prop(props, "model_download");
-	if (list)
-		fill_model_list(list);
-	update_download_ui(props, f);
-	return true;
-}
-
-static bool model_download_clicked(obs_properties_t *props, obs_property_t *property,
-				   void *data)
-{
-	struct caption_filter *f = data;
-	const char *name;
-	const pc_model_entry *entry;
-	char err[256] = {0};
-
-	UNUSED_PARAMETER(property);
-
-	if (!f || !f->settings)
-		return false;
-
-	name = obs_data_get_string(f->settings, "model_download");
-	entry = find_model(name);
-	if (!entry)
-		return false;
-
-	if (pc_model_local_state(entry->path, entry->sha256) == PC_LOCAL_PRESENT) {
-		PC_LOG_INFO("model %s is already downloaded and verified", entry->path);
-		update_download_ui(props, f);
-		return true;
-	}
-
-	if (pc_models_download(entry->path, entry->sha256, entry->size, err, sizeof(err)))
-		PC_LOG_INFO("download started: %s (%.0f MB, %s)", entry->path,
-			    (double)entry->size / 1048576.0, pc_model_licence(entry->path));
-	else
-		PC_LOG_INFO("download not started: %s", err);
-	update_download_ui(props, f);
-	return true;
-}
-
-static bool model_cancel_clicked(obs_properties_t *props, obs_property_t *property,
-				 void *data)
-{
-	struct caption_filter *f = data;
-	pc_download *dl = pc_models_active();
-	int i;
-
-	UNUSED_PARAMETER(property);
-
-	pc_models_cancel();
-	PC_LOG_INFO("download cancellation requested");
-
-	/* Give the worker a moment to notice so the rebuilt pane shows the
-	 * cancelled state rather than "running". */
-	for (i = 0; i < 50 && dl && pc_download_state(dl) == PC_DL_RUNNING; ++i)
-		Sleep(10);
-
-	update_download_ui(props, f);
-	return true;
-}
-
-static bool model_use_clicked(obs_properties_t *props, obs_property_t *property,
-			      void *data)
-{
-	struct caption_filter *f = data;
-	const pc_model_entry *entry;
-	const char *name;
-	char path[600];
+	pc_manager_hooks hooks;
 
 	UNUSED_PARAMETER(props);
 	UNUSED_PARAMETER(property);
 
-	if (!f || !f->settings)
-		return false;
-
-	name = obs_data_get_string(f->settings, "model_download");
-	entry = find_model(name);
-	if (!entry)
-		return false;
-
-	if (pc_model_local_state(entry->path, entry->sha256) != PC_LOCAL_PRESENT) {
-		PC_LOG_INFO("model %s is not downloaded and verified yet", entry->path);
-		return true;
-	}
-
-	pc_model_path(entry->path, path, sizeof(path));
-	obs_data_set_string(f->settings, "model_path", path);
-	obs_source_update(f->source, f->settings);
-	PC_LOG_INFO("using model %s", path);
-	return true;
+	hooks.user = data;
+	hooks.apply_model = filter_apply_model;
+	hooks.get_worker = filter_get_worker;
+	hooks.get_model_path = filter_get_model_path;
+	pc_manager_dialog_open(&hooks);
+	return false;
 }
 
-
-
-/* Speaker bank UI: a view of the worker's enrolled voices, plus rename and
- * merge. Both actions take the worker's bank lock and persist immediately. */
-static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *property,
-				   void *data);
-static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *property,
-				  void *data);
-
-static void fill_speaker_list(obs_property_t *list, struct caption_filter *f, int skip_index)
+static int catalogue_has(pc_model_entry *entries, int count, const char *name)
 {
-	int count, i;
+	int i;
 
-	obs_property_list_clear(list);
-	if (!f || !f->worker)
-		return;
-
-	count = pc_worker_speaker_count(f->worker);
-	for (i = 0; i < count; ++i) {
-		char name[PC_SPEAKER_NAME_LEN];
-		char label[200];
-		int samples = 0;
-		float score = 0.0f;
-
-		if (i == skip_index)
-			continue;
-		if (pc_worker_speaker_info(f->worker, i, name, sizeof(name), &samples, &score) != 0)
-			continue;
-		snprintf(label, sizeof(label), "%s (%d samples, %.2f)", name, samples, score);
-		obs_property_list_add_int(list, label, i);
-	}
+	for (i = 0; i < count; ++i)
+		if (strcmp(entries[i].path, name) == 0)
+			return 1;
+	return 0;
 }
 
-static void fill_speaker_section(obs_properties_t *props, struct caption_filter *f)
+/* One-line state summary for the native pane: how many catalogue models are
+ * on disk, plus local files not in the catalogue. The list itself lives in the
+ * model manager dialog. */
+static void model_summary_text(char *out, size_t len)
 {
-	obs_property_t *list;
+	pc_model_entry entries[256];
+	pc_local_file locals[128];
+	int count = pc_models_snapshot(entries, 256);
+	int local_count = pc_model_local_files(locals, 128);
+	int downloaded = 0, i, local_only = 0;
+	int loading = pc_models_is_loading();
+	char err[256] = {0};
 
-	if (!f || !f->worker || pc_worker_speaker_count(f->worker) == 0)
-		return;
+	for (i = 0; i < count; ++i)
+		if (pc_model_local_brief(entries[i].path) == PC_LOCAL_PRESENT)
+			downloaded++;
+	for (i = 0; i < local_count; ++i)
+		if (!catalogue_has(entries, count, locals[i].name))
+			local_only++;
 
-	obs_properties_add_text(props, "speaker_section", obs_module_text("SpeakerSection"),
-				OBS_TEXT_INFO);
-
-	list = obs_properties_add_list(props, "speaker_select",
-				       obs_module_text("SpeakerList"), OBS_COMBO_TYPE_LIST,
-				       OBS_COMBO_FORMAT_INT);
-	fill_speaker_list(list, f, -1);
-
-	obs_properties_add_text(props, "speaker_name", obs_module_text("SpeakerName"),
-				OBS_TEXT_DEFAULT);
-	obs_properties_add_button2(props, "speaker_rename", obs_module_text("SpeakerRename"),
-				   speaker_rename_clicked, f);
-
-	list = obs_properties_add_list(props, "speaker_merge_target",
-				       obs_module_text("SpeakerMergeTarget"), OBS_COMBO_TYPE_LIST,
-				       OBS_COMBO_FORMAT_INT);
-	fill_speaker_list(list, f, -1);
-	obs_properties_add_button2(props, "speaker_merge", obs_module_text("SpeakerMerge"),
-				   speaker_merge_clicked, f);
-}
-
-static bool speaker_rename_clicked(obs_properties_t *props, obs_property_t *property,
-				   void *data)
-{
-	struct caption_filter *f = data;
-	const char *name;
-	int index;
-
-	UNUSED_PARAMETER(property);
-
-	if (!f || !f->worker || !f->settings)
-		return false;
-
-	index = (int)obs_data_get_int(f->settings, "speaker_select");
-	name = obs_data_get_string(f->settings, "speaker_name");
-	if (!name || !*name)
-		return false;
-
-	if (pc_worker_speaker_rename(f->worker, index, name) == 0) {
-		obs_property_t *list;
-
-		PC_LOG_INFO("filter id=%s: speaker %d renamed to '%s'", f->id, index, name);
-
-		/* The pane is a snapshot: repopulate the combos so the new name shows
-		 * at once instead of only after the dialog is reopened. */
-		list = find_prop(props, "speaker_select");
-		if (list)
-			fill_speaker_list(list, f, -1);
-		list = find_prop(props, "speaker_merge_target");
-		if (list)
-			fill_speaker_list(list, f, -1);
+	if (count == 0) {
+		if (loading)
+			snprintf(out, len, obs_module_text("ModelSummaryFetching"), local_only);
+		else {
+			pc_models_error_copy(err, sizeof(err));
+			if (err[0])
+				snprintf(out, len, obs_module_text("ModelSummaryUnavailable"),
+					 local_only);
+			else
+				snprintf(out, len, obs_module_text("ModelSummaryEmpty"),
+					 local_only);
+		}
+	} else if (local_only > 0) {
+		snprintf(out, len, obs_module_text("ModelSummary"), downloaded, count, local_only);
 	} else {
-		PC_LOG_INFO("filter id=%s: could not rename speaker %d", f->id, index);
+		snprintf(out, len, obs_module_text("ModelSummaryPlain"), downloaded, count);
 	}
-	return true;
-}
-
-static bool speaker_merge_clicked(obs_properties_t *props, obs_property_t *property,
-				  void *data)
-{
-	struct caption_filter *f = data;
-	int source, target;
-
-	UNUSED_PARAMETER(property);
-
-	if (!f || !f->worker || !f->settings)
-		return false;
-
-	source = (int)obs_data_get_int(f->settings, "speaker_select");
-	target = (int)obs_data_get_int(f->settings, "speaker_merge_target");
-	if (source == target)
-		return false;
-
-	if (pc_worker_speaker_merge(f->worker, source, target) == 0) {
-		obs_property_t *list;
-
-		PC_LOG_INFO("filter id=%s: merged speaker %d into %d", f->id, source, target);
-
-		/* Point both selections at the survivor so a second click is a no-op
-		 * instead of merging another voice into it. */
-		obs_data_set_int(f->settings, "speaker_select", 0);
-		obs_data_set_int(f->settings, "speaker_merge_target", 0);
-
-		list = find_prop(props, "speaker_select");
-		if (list)
-			fill_speaker_list(list, f, -1);
-		list = find_prop(props, "speaker_merge_target");
-		if (list)
-			fill_speaker_list(list, f, -1);
-	}
-	return true;
 }
 
 /* Looks a property up by name across groups. Group children live in their own
@@ -1052,7 +736,8 @@ static obs_properties_t *filter_get_properties(void *data)
 		obs_property_set_enabled(threshold, on);
 		obs_property_set_enabled(latency, on);
 
-		fill_speaker_section(g, f);
+		add_info(g, "speaker_manager_hint", obs_module_text("SpeakerManagerHint"),
+			 PC_SEV_NORMAL);
 		obs_properties_add_group(props, "group_labels", obs_module_text("GroupLabels"),
 					 OBS_GROUP_NORMAL, g);
 	}
@@ -1073,40 +758,13 @@ static obs_properties_t *filter_get_properties(void *data)
 	/* Model manager -------------------------------------------------------- */
 	{
 		obs_properties_t *g = obs_properties_create();
-		obs_property_t *list, *refresh, *download, *cancel, *use;
-		pc_download *dl = pc_models_active();
-		bool downloading = dl && pc_download_state(dl) == PC_DL_RUNNING;
-		const char *selected = (f && f->settings)
-					       ? obs_data_get_string(f->settings, "model_download")
-					       : "";
-		const pc_model_entry *entry = find_model(selected);
-		bool present = selected && *selected &&
-			       pc_model_local_brief(selected) == PC_LOCAL_PRESENT;
+		char summary[420];
 
-		list = obs_properties_add_list(g, "model_download",
-					       obs_module_text("ModelDownloadList"),
-					       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		fill_model_list(list);
-		obs_property_set_modified_callback(list, model_selection_modified);
-
-		refresh = obs_properties_add_button2(g, "model_refresh",
-						     obs_module_text("ModelRefresh"),
-						     model_refresh_clicked, f);
-		download = obs_properties_add_button2(g, "model_download_btn",
-						      obs_module_text("ModelDownloadButton"),
-						      model_download_clicked, f);
-		cancel = obs_properties_add_button2(g, "model_cancel_btn",
-						    obs_module_text("ModelCancelButton"),
-						    model_cancel_clicked, f);
-		use = obs_properties_add_button2(g, "model_use_btn",
-						 obs_module_text("ModelUseButton"),
-						 model_use_clicked, f);
-
-		obs_property_set_enabled(refresh, true);
-		obs_property_set_enabled(cancel, downloading);
-		obs_property_set_enabled(use, present);
-		obs_property_set_enabled(download, entry && !present && !downloading);
-
+		model_summary_text(summary, sizeof(summary));
+		add_info(g, "model_manager_summary", summary, PC_SEV_NORMAL);
+		obs_properties_add_button2(g, "open_model_manager",
+					   obs_module_text("OpenModelManager"),
+					   open_model_manager_clicked, f);
 		obs_properties_add_group(props, "group_models", obs_module_text("GroupModels"),
 					 OBS_GROUP_NORMAL, g);
 	}

@@ -53,13 +53,18 @@ MUST reject a file that does not match.
 
 ### Requirement: Progress is visible and cancellable
 
-A running download SHALL report progress and SHALL be cancellable, and
-cancelling MUST leave the partial file in a resumable state.
+A running download SHALL report progress continuously while the model manager
+window is open and SHALL be cancellable, and cancelling MUST leave the partial
+file in a resumable state.
 
 #### Scenario: Large download
 - **WHEN** a multi-hundred-megabyte model is downloading
-- **THEN** the status shows transferred and total bytes, and a cancel action is
-  available
+- **THEN** the model manager shows transferred and total bytes with a percentage
+  and a progress bar, and a cancel action is available
+
+#### Scenario: Live progress
+- **WHEN** the model manager window stays open during a transfer
+- **THEN** the displayed values advance without the user refreshing anything
 
 #### Scenario: Cancel
 - **WHEN** the user cancels

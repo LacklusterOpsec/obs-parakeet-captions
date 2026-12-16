@@ -11,6 +11,9 @@ include(compilerconfig)
 include(defaults)
 include(helpers)
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
@@ -37,7 +40,7 @@ endif()
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/caption-filter.c src/caption-text.c
                                            src/caption-worker.c src/parakeet-api.c src/parakeet-attrib.c src/model-catalog.c
                                            src/model-store.c src/model-download.c src/sha256.c
-                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c src/speaker-map.c src/speaker-bank.c src/status-text.c
+                                           src/model-manager.c src/attrib-parse.c src/rolling-audio.c src/speaker-map.c src/speaker-bank.c src/status-text.c src/manager-dialog.cpp
                                            src/srt-writer.c src/audio-ring.c src/audio-tap.c)
 
 # Host-free tests for the audio tap: no OBS, no model.

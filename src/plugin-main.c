@@ -20,6 +20,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <plugin-support.h>
 
 #include "parakeet-common.h"
+#include "manager-dialog.h"
 #include "model-manager.h"
 
 OBS_DECLARE_MODULE()
@@ -37,6 +38,7 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	pc_manager_dialog_shutdown();
 	pc_models_shutdown();
 	PC_LOG_INFO("plugin unloaded");
 }

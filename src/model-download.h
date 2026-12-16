@@ -21,6 +21,8 @@ pc_download *pc_download_start(const char *url, const char *filename, const char
 			       unsigned long long total_bytes, char *err, size_t err_len);
 
 void pc_download_cancel(pc_download *dl);
+/* File name the job is downloading (borrowed, never NULL). */
+const char *pc_download_filename(const pc_download *dl);
 pc_dl_state pc_download_state(const pc_download *dl);
 unsigned long long pc_download_bytes(const pc_download *dl);
 unsigned long long pc_download_total(const pc_download *dl);

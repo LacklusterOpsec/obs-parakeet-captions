@@ -10,7 +10,8 @@ confirms it is working; it should read as a structured form, not a flat dump.
 ### Requirement: Related settings are grouped
 
 The properties SHALL be presented in titled groups by purpose: model, captions,
-speaker labels, subtitles, model manager and status.
+speaker labels, subtitles and status, plus a control that opens the model
+manager window.
 
 #### Scenario: Opening the pane
 - **WHEN** the user opens the filter properties
@@ -57,6 +58,11 @@ when blank.
 #### Scenario: Subtitles blank
 - **WHEN** the SRT field is empty
 - **THEN** the label says no subtitle file is written
+
+#### Scenario: Model hint
+- **WHEN** the user looks at the Model (.gguf) field
+- **THEN** a hint states that a local .gguf file can be pointed at there, or a
+  model downloaded in the model manager window and applied from it
 
 ### Requirement: Status is legible and free of internals
 

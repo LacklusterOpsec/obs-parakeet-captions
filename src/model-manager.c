@@ -156,6 +156,23 @@ const pc_model_entry *pc_models_entry(int index)
 	return entry;
 }
 
+int pc_models_snapshot(pc_model_entry *out, int max_entries)
+{
+	int n = 0;
+
+	if (!inited || !out || max_entries <= 0)
+		return 0;
+	EnterCriticalSection(&lock);
+	if (model_count < max_entries)
+		n = model_count;
+	else
+		n = max_entries;
+	if (n > 0)
+		memcpy(out, models, (size_t)n * sizeof(*out));
+	LeaveCriticalSection(&lock);
+	return n;
+}
+
 const char *pc_models_error(void)
 {
 	const char *err;
@@ -166,6 +183,19 @@ const char *pc_models_error(void)
 	err = catalog_error;
 	LeaveCriticalSection(&lock);
 	return err;
+}
+
+int pc_models_error_copy(char *out, size_t len)
+{
+	if (!out || len == 0)
+		return 0;
+	out[0] = '\0';
+	if (!inited)
+		return 0;
+	EnterCriticalSection(&lock);
+	snprintf(out, len, "%s", catalog_error);
+	LeaveCriticalSection(&lock);
+	return 1;
 }
 
 pc_download *pc_models_active(void)

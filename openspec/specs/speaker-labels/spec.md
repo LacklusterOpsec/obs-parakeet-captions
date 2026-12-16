@@ -145,9 +145,9 @@ encoder that produced them; a different encoder MUST NOT reuse them.
 
 ### Requirement: Enrolled speakers can be renamed
 
-When speaker identity is active, the filter properties SHALL list the enrolled
-speakers and allow renaming one, and subsequent caption lines MUST use the new
-name.
+When speaker identity is active, the speaker manager opened from the filter
+properties SHALL list the enrolled speakers and allow renaming one, and
+subsequent caption lines MUST use the new name.
 
 #### Scenario: Rename during a session
 - **WHEN** the user renames a speaker while captions are running
@@ -159,8 +159,8 @@ name.
 
 ### Requirement: Duplicate speakers can be merged
 
-The properties SHALL allow merging one speaker into another, and the result MUST
-behave as a single speaker from then on.
+The speaker manager SHALL allow merging one speaker into another, and the result
+MUST behave as a single speaker from then on.
 
 #### Scenario: One person enrolled twice
 - **WHEN** two entries turn out to be the same voice and the user merges them

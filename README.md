@@ -30,7 +30,7 @@ CLI/non-OBS tool.
 | CMake 3.28+ | the VS-bundled CMake works — **build only** |
 | CUDA Toolkit 13.5 | **build only**; the released package ships the CUDA runtime DLLs |
 | NVIDIA driver | only for the CUDA backend; a driver from the 13.x line is required at runtime |
-| A GGUF model | download it in the filter properties, or point **Model** at a local file |
+| A GGUF model | download it in **Open model manager…**, or point **Model** at a local file |
 | Optional: VAD model | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
 | Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker attribution |
 | Optional: speaker encoder | the bundle's `voice` component, or a standalone voice-detect GGUF — stable speaker identity |
@@ -40,7 +40,14 @@ no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
 CUDA/OpenMP redistributables.
 
 Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
-Qt is not a dependency (`ENABLE_QT=OFF`).
+The properties pane stays native, while the **Models and Speakers** window is a
+Qt dialog (`ENABLE_QT=ON`, `ENABLE_FRONTEND_API=ON`). It links Qt 6.11.1 from
+the obs-deps Qt tree already under
+`.deps/obs-studio-33.0.3/.deps/obs-deps-qt6-2026-10-23-x64/` (`Qt6_DIR` in the
+`windows-x64` preset). The plugin ships **no** Qt DLLs: at runtime it uses the
+`Qt6Core`, `Qt6Gui` and `Qt6Widgets` DLLs and `obs-frontend-api.dll` installed
+with OBS 33.0.3. A different OBS/Qt version needs a rebuild against its Qt
+headers and import libraries.
 
 ### Runtime
 
@@ -144,16 +151,23 @@ Development checks (no OBS needed):
 
 ## Models
 
-The filter's properties list every model published in
+The filter's properties open the **Models and Speakers** window, whose **Models**
+tab lists every model published in
 [`mudler/parakeet-cpp-gguf`](https://huggingface.co/mudler/parakeet-cpp-gguf)
-with its size, licence and whether a copy is already present. Nothing is
-downloaded until you pick a model and press **Download selected model**, which
-transfers with resume, shows progress, and verifies the SHA-256 published by
+with its family, size, licence and local state, plus a filter box and **Refresh
+list**. Local `.gguf` files that are not in the catalogue stay listed when the
+catalogue is unavailable. Nothing is downloaded until you select a model and
+press **Download**; transfers resume from a `.part` file, show live bytes,
+percentage and a progress bar while the window is open, can be cancelled
+(leaving the partial file resumable), and verify the SHA-256 published by
 Hugging Face. A mismatch is quarantined as `.bad`, never loaded.
 
 Files land in `%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\models\`
-(the path is shown in the properties). **Use selected model** points the filter
-at the verified file. Downloaded models stay out of the package.
+(the path is shown in the properties and in the warning when the catalogue is
+unavailable). **Use selected model** sets the filter's model path to the
+selected file and restarts transcription; the dialog stays open and the native
+properties show the new path when reopened. Downloaded models stay out of the
+package.
 
 The plugin only ever *adds* files there: it never deletes a `.gguf`, and it
 refuses to overwrite an existing one — if a different file already has that
@@ -234,14 +248,18 @@ weights of the same family load with a warning.
 
 ### Naming and merging
 
-With identity active, the properties list the voices learned in this session
-with their sample counts and last match score. Two actions:
+With identity active, open the model manager and switch to its **Speakers** tab.
+It lists every voice enrolled in the current session with its name, sample
+count and last match score, and refreshes automatically as new voices are
+enrolled while the tab is open. Two actions:
 
-- **Rename selected** writes the name into the speaker's bank entry, so every
-  later line uses it, and persists immediately.
-- **Merge selected into** folds one entry into another with a sample-weighted
-  centroid and keeps the target's name. Use it when one person was enrolled
-  twice; merging also frees a slot at the 16-speaker cap.
+- **Rename inline**: double-click a name, type the new one and press Enter. The
+  name is written into the speaker's bank entry, so every later line uses it,
+  and persists immediately.
+- **Merge**: select two rows and press **Merge selected into the upper one**. It
+  folds the lower entry into the upper one with a sample-weighted centroid and
+  keeps the upper row's name. Use it when one person was enrolled twice; merging
+  also frees a slot at the 16-speaker cap.
 
 Neither action rewrites history: caption lines already shown and SRT cues
 already written keep their text, because the subtitle file is a record of what
@@ -291,14 +309,23 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
   `Download:` (Idle, Running with MB and %, Cancelled … resumable, Done, or
   Failed with the reason). Only failures use warning/error colour. Internal ABI
   versions are not shown; they are written to the OBS log.
-- The model folder is shown in the **Model** group, beside the model path.
-- **Model manager** enables its buttons only when they apply, and updates them
-  in place when the selection changes or a transfer starts, is cancelled or
-  completes: Cancel while running, Use when the selection is on disk, Download
-  otherwise. Progress is a snapshot — press **Refresh list** to sample it again
-  while a transfer runs.
-- Known limitation: native `obs_properties` stacks buttons vertically, so the
-  model-manager actions cannot be laid out in one row.
+- The model folder is shown in the **Model** group, beside the model path. Its
+  hint says a local `.gguf` can be pointed at there, or one downloaded in the
+  model manager can be applied with **Use selected model**.
+- **Model manager** in the native pane is a one-line summary (`Models: N
+  downloaded of M in catalogue`, plus any extra local files) and an **Open model
+  manager…** button. The button opens one window owned by OBS's main window,
+  with **Models** and **Speakers** tabs; closing it does not close the
+  properties. Destroying the filter closes the window.
+- The **Models** tab has the catalogue table with columns **Model**, **Family**,
+  **Size**, **Licence** and **State**, a filter box and **Refresh list**; its
+  **Download**, **Cancel** and **Use selected model** buttons sit in one row and
+  enable according to the selected row (Download only for an absent catalogue
+  entry while idle, Cancel only while a transfer runs, Use only when the file is
+  on disk). It polls four times a second while visible, so progress and row
+  state update without pressing anything. **Speakers** holds rename and merge
+  and is the only place those actions live; the **Speaker labels** group keeps
+  only the label settings.
 
 ## Troubleshooting
 
@@ -320,18 +347,21 @@ Planning and progress live in `openspec/`:
 ```powershell
 openspec list                     # active changes and task progress
 openspec view                     # dashboard
-openspec instructions apply --change add-vad-and-speaker-labels --json
+openspec validate <change> --strict
 ```
 
-Capabilities live under `openspec/specs/`: `caption-capture`, `caption-display`,
-`caption-transcription`, `bundled-runtime` and `model-catalog`. Completed changes
-move to `openspec/changes/archive/`; `add-vad-and-speaker-labels` is the active
-one.
+Capabilities live under `openspec/specs/`: `bundled-runtime`,
+`caption-capture`, `caption-display`, `caption-transcription`,
+`model-catalog`, `settings-panel`, `speaker-labels`, `speech-vad` and the
+dialog capabilities added by `custom-model-manager`. Completed changes move to
+`openspec/changes/archive/`.
 
 ## Layout
 
 ```
 src/plugin-main.c          module entry point and registered objects
+src/caption-filter.c       filter, native properties pane, dialog hooks
+src/manager-dialog.cpp     Qt Models and Speakers window
 data/locale/               plugin strings
 cmake/                     obs-plugintemplate build machinery
 openspec/                  specs, changes, task tracking
