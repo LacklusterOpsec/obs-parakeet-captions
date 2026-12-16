@@ -87,7 +87,8 @@ Pascal and Volta, and it also adds Blackwell `sm_121a`; CUDA 12.8 is not used
 because it lacks `sm_121a`. CUDA 13.5 drops pre-Turing GPUs but adds the newest
 13.5 platforms. PTX paths rely on driver JIT; on older drivers within a major
 family, use a driver from the toolkit's matching branch or newer for PTX-heavy
-setups.
+setups. On the RTX 5060 Ti with `realtime_eou_120m-v1-q8_0` (22.4 s test clip),
+`cuda13.5` measured ≈11–13× real time and `cuda12.9` ≈10.5× after warm-up.
 
 `native/build-runtime.ps1` chooses the portable architecture list for the
 selected toolkit when `-CudaArchitectures` is omitted. A development build can
@@ -118,12 +119,12 @@ The CPU path is compiled with `/arch:AVX2`.
 
 ### Realtime EOU latency
 
-With the `realtime_eou_120m-v1-q8_0` model on the CUDA backend (`CUDA0`):
-
-- **`cuda13.5` (CUDA 13.5.1):** ≈ **11–13× real time** (22.4 s clip)
-- **`cuda12.9` (CUDA 12.9.2):** ≈ **10.5× real time after warm-up** (22.4 s clip)
-
-The worker log line
+With the `realtime_eou_120m-v1` model on the CUDA backend, streaming runs many
+small chunks. Measured on the development RTX 5060 Ti with the q8_0 model:
+model load ~0.25 s, a 22.4 s clip processed in ~1.7 s (about 13x real time), and
+words finalized roughly 0.2–0.6 s after they are spoken. The f16 file in the
+same harness was slower (~6x real time, ~3.7 s for the clip) and larger, so
+q8_0 is the better choice on this GPU. The worker log line
 `worker: in=… out=… words=… lines=… dropped=… idle=…` shows whether audio is
 keeping up: `dropped` should stay constant during a session, and `in`/`out`
 should track wall-clock seconds. If captions feel late:
