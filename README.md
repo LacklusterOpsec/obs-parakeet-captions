@@ -81,7 +81,7 @@ NVIDIA GPU:
 | Turing / Ampere data center / Hopper (`sm_75`, `sm_80`, `sm_90`) | PTX | PTX |
 | Ampere consumer / Ada (`sm_86`, `sm_89`) | cubin | cubin |
 | Blackwell consumer / GB10 (`sm_120a`, `sm_121a`) | cubin | cubin |
-| Driver requirement | CUDA 12.x minor-version floor: Windows 528.33+ / Linux 525+ (matched 12.9 driver ~R575/R576) | CUDA 13.x floor R580+; full 13.5 features/new platforms need R620+ |
+| Driver requirement | CUDA 12.x minor-version floor: Windows 528.33+ (matched 12.9 driver ~R575/R576) | CUDA 13.x floor R580+; full 13.5 features/new platforms need R620+ |
 
 CUDA 12.9 is the last 12.x toolkit with offline compilation for Maxwell,
 Pascal and Volta, and it also adds Blackwell `sm_121a`; CUDA 12.8 is not used
