@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    name: Windows build and host tests 🪟
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure plugin 🛠️
+        run: |
+          cmake --preset windows-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build plugin and host tests 🧱
+        run: |
+          cmake --build --preset windows-x64 --config RelWithDebInfo --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run host tests ✅
+        run: |
+          cmake --build build_x64 --config RelWithDebInfo --target check-api check-audio --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
