@@ -87,8 +87,12 @@ Pascal and Volta, and it also adds Blackwell `sm_121a`; CUDA 12.8 is not used
 because it lacks `sm_121a`. CUDA 13.5 drops pre-Turing GPUs but adds the newest
 13.5 platforms. PTX paths rely on driver JIT; on older drivers within a major
 family, use a driver from the toolkit's matching branch or newer for PTX-heavy
-setups. On the RTX 5060 Ti with `realtime_eou_120m-v1-q8_0` (22.4 s test clip),
-`cuda13.5` measured ≈11–13× real time and `cuda12.9` ≈10.5× after warm-up.
+setups.
+
+Realtime EOU benchmark (RTX 5060 Ti, `realtime_eou_120m-v1-q8_0`, 22.4 s clip):
+
+- `cuda13.5` (CUDA 13.5.1): ≈ 11–13× real time
+- `cuda12.9` (CUDA 12.9.2): ≈ 10.5× real time after warm-up
 
 `native/build-runtime.ps1` chooses the portable architecture list for the
 selected toolkit when `-CudaArchitectures` is omitted. A development build can
