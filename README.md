@@ -2,8 +2,7 @@
 
 Native OBS plugin for live captions transcribed locally by
 [parakeet.cpp](https://github.com/mudler/parakeet.cpp). Successor to
-[`parakeet-caption-bridge`](../parakeet-caption-bridge), which stays as the
-CLI/non-OBS tool.
+`parakeet-caption-bridge`, which stays as a separate CLI/non-OBS tool.
 
 > **Status: working.** The filter transcribes in-process with
 > `parakeet.dll` (ABI 11), writes word-by-word captions to a text source, and
@@ -150,7 +149,7 @@ the pinned commit (offline builds):
 
 ```powershell
 pwsh -File native/fetch-runtime.ps1        # clone + pin + patch
-cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/src/obs-parakeet-captions/.deps/parakeet-src
+cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/path/to/obs-parakeet-captions/.deps/parakeet-src
 ```
 
 ## Build

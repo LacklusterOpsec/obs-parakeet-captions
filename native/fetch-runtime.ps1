@@ -12,7 +12,7 @@
 
 .EXAMPLE
     pwsh -File native/fetch-runtime.ps1
-    cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/src/obs-parakeet-captions/.deps/parakeet-src
+    cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/path/to/obs-parakeet-captions/.deps/parakeet-src
 #>
 [CmdletBinding()]
 param(
