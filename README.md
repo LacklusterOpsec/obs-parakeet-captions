@@ -65,6 +65,43 @@ tree: `cublas64_13`, `cublasLt64_13`, `cudart64_13` (CUDA toolkit) and
 `vcomp140` (MSVC OpenMP). Together that is roughly **580 MB**, dominated by
 `cublasLt64_13.dll` (476 MB), so the release package is large by design.
 
+### CUDA compatibility
+
+`pkc_ggml-cuda.dll` is a fatbin, and the build defaults to a portable set:
+
+| Architecture | Target | In the fatbin |
+| --- | --- | --- |
+| `sm_75` | Turing (RTX 20 / GTX 16) | PTX, JIT at first use |
+| `sm_80` | Ampere data center (A100) | PTX, JIT at first use |
+| `sm_86` | Ampere consumer (RTX 30) | cubin |
+| `sm_89` | Ada (RTX 40) | cubin |
+| `sm_90` | Hopper (H100/H200) | PTX, JIT at first use |
+| `sm_120a` | Blackwell consumer (RTX 50) | cubin |
+| `sm_121a` | Blackwell GB10 / DGX Spark | cubin |
+
+The default is defined in `native/runtime/CMakeLists.txt` and
+`native/build-runtime.ps1`. A development build can intentionally target only
+the local GPU for speed:
+
+```powershell
+pwsh -File native/build-runtime.ps1 -CudaArchitectures native
+```
+
+Use the portable default for anything you distribute. Verify an artefact with:
+
+```powershell
+pwsh -File native/check-cuda-arch.ps1
+# or, for a build-GPU-only development artefact:
+pwsh -File native/check-cuda-arch.ps1 -Expected 120a
+```
+
+The check prints the embedded cubins/PTX and fails if any requested
+architecture is missing. The **Runtime Compatibility** GitHub workflow builds
+the portable fatbin on a Windows runner and runs that check; dispatch it with
+a self-hosted GPU runner label for an on-device run. Architectures older than
+`sm_75` (Maxwell/Pascal/Volta) are not supported by CUDA 13 and fall back to
+the CPU path, which is compiled with `/arch:AVX2`.
+
 `PARAKEET_SOURCE_DIR` points the build at a local checkout instead of fetching
 the pinned commit (offline builds):
 
@@ -84,6 +121,8 @@ not depend on the runtime's generation state.
 pwsh -File native/fetch-runtime.ps1
 
 # 2. runtime: parakeet.dll + pkc_ggml*.dll (first build compiles ggml + CUDA)
+#    The default is a portable fatbin; add -CudaArchitectures native for a
+#    build-GPU-only development runtime.
 pwsh -File native/build-runtime.ps1 -Parallel 20
 
 # 3. plugin
@@ -148,6 +187,7 @@ Development checks (no OBS needed):
 | `cmake --build --preset windows-x64 --target check-catalog` | Hugging Face tree fetch and parse (needs network) |
 | `pwsh -File native/check-download.ps1` | full download, resume, cancel+resume, corruption quarantine (needs network) |
 | `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
+| `pwsh -File native/check-cuda-arch.ps1` | cubins/PTX in `pkc_ggml-cuda.dll` against the portable architecture list |
 
 ## Models
 

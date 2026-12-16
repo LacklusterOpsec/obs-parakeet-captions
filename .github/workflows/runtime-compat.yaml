@@ -1,0 +1,128 @@
+name: Runtime Compatibility
+
+# Builds the vendored parakeet.cpp CUDA runtime for a portable fatbin and
+# verifies that every requested architecture is actually present in
+# pkc_ggml-cuda.dll. GitHub-hosted Windows runners have no GPU, so this checks
+# the artefact rather than running inference; point the workflow at a
+# self-hosted GPU runner with the `runner` input for an on-device smoke test.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (use a self-hosted Windows GPU runner)
+        required: false
+        default: windows-2022
+        type: string
+      cuda_version:
+        description: CUDA toolkit version to install when nvcc is missing
+        required: false
+        default: "13.5.0"
+        type: string
+      cuda_architectures:
+        description: Comma-separated CMAKE_CUDA_ARCHITECTURES list
+        required: false
+        default: "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
+        type: string
+      upload_runtime:
+        description: Upload the built runtime DLLs as an artifact
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - "native/runtime/**"
+      - "native/build-runtime.ps1"
+      - "native/fetch-runtime.ps1"
+      - "native/toolchain.ps1"
+      - "native/check-cuda-arch.ps1"
+      - "cmake/patches/**"
+      - ".github/workflows/runtime-compat.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "native/runtime/**"
+      - "native/build-runtime.ps1"
+      - "native/fetch-runtime.ps1"
+      - "native/toolchain.ps1"
+      - "native/check-cuda-arch.ps1"
+      - "cmake/patches/**"
+      - ".github/workflows/runtime-compat.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-cuda:
+    name: Build CUDA fatbin 🧱
+    runs-on: ${{ github.event.inputs.runner || 'windows-2022' }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Detect CUDA toolkit 🔎
+        id: cuda
+        run: |
+          $nvcc = Get-Command nvcc.exe -ErrorAction SilentlyContinue
+          if ($nvcc) {
+            "present=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Using existing nvcc: $($nvcc.Source)"
+          } else {
+            "present=false" >> $env:GITHUB_OUTPUT
+          }
+
+      # PR #448 adds CUDA 13.4/13.5 links to the action. Pin the fork commit
+      # until that PR is merged; then switch back to Jimver/cuda-toolkit@v0.2.
+      - name: Install CUDA Toolkit 🛠️
+        if: steps.cuda.outputs.present != 'true'
+        uses: vhrabar/cuda-toolkit@b94bc483a121f436bf549ee03ee2646fc38e068e
+        with:
+          cuda: ${{ github.event.inputs.cuda_version || '13.5.0' }}
+          log-file-suffix: windows-cuda-runtime-compat.txt
+
+      - name: Show toolchain 🧰
+        run: |
+          nvcc --version
+          if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+            nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv
+          } else {
+            Write-Host "No NVIDIA GPU on this runner; checking the fatbin only."
+          }
+
+      - name: Fetch parakeet.cpp 📥
+        run: ./native/fetch-runtime.ps1
+
+      - name: Build runtime 🧱
+        env:
+          CUDA_ARCHITECTURES: ${{ github.event.inputs.cuda_architectures || '75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real' }}
+        run: |
+          ./native/build-runtime.ps1 `
+            -CudaArchitectures $env:CUDA_ARCHITECTURES `
+            -Parallel ([Environment]::ProcessorCount)
+
+      - name: Verify CUDA architectures ✅
+        env:
+          CUDA_ARCHITECTURES: ${{ github.event.inputs.cuda_architectures || '75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real' }}
+        run: |
+          ./native/check-cuda-arch.ps1 `
+            -Expected $env:CUDA_ARCHITECTURES `
+            -SummaryPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload runtime DLLs 📡
+        if: fromJSON(github.event.inputs.upload_runtime || 'false')
+        uses: actions/upload-artifact@v4
+        with:
+          name: parakeet-runtime-windows-x64-${{ github.sha }}
+          path: native/runtime/build/bin/*.dll
+          if-no-files-found: error
+          retention-days: 7

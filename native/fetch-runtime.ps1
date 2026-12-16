@@ -22,6 +22,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "toolchain.ps1")
 
 if (-not $Destination) {
     $Destination = Join-Path $root ".deps\parakeet-src"
@@ -41,7 +42,7 @@ if (Test-Path (Join-Path $Destination ".git")) {
 
 git -C $Destination submodule update --init --recursive --quiet
 
-$cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+$cmake = Get-ParakeetCMake
 $patch = Join-Path $PSScriptRoot "..\cmake\patches\patch-parakeet.cmake"
 & $cmake "-DSRC=$($Destination -replace '\\', '/')" -P $patch
 if ($LASTEXITCODE -ne 0) { throw "patching failed" }
