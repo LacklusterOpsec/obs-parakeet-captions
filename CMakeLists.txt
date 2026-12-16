@@ -148,8 +148,10 @@ set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_nam
 # with another plugin shipping ggml.dll. This step copies the built runtime next
 # to the plugin data; missing runtime is a warning, not a build failure.
 # ---------------------------------------------------------------------------
+set(PKC_RUNTIME_VARIANT "cuda13.5" CACHE STRING
+    "Vendored runtime variant to copy into rundir (native/runtime/build/<variant>)")
 set(_runtime_dst "${CMAKE_BINARY_DIR}/rundir/$<CONFIG>/obs-parakeet-captions/bin")
-set(_runtime_src "${CMAKE_CURRENT_SOURCE_DIR}/native/runtime/build")
+set(_runtime_src "${CMAKE_CURRENT_SOURCE_DIR}/native/runtime/build/${PKC_RUNTIME_VARIANT}")
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
   COMMAND ${CMAKE_COMMAND}

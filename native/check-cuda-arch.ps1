@@ -12,12 +12,14 @@
 
 .EXAMPLE
     pwsh -File native/check-cuda-arch.ps1
+    pwsh -File native/check-cuda-arch.ps1 -Variant cuda12.9
     pwsh -File native/check-cuda-arch.ps1 -Expected 120a -Dll path\to\pkc_ggml-cuda.dll
 #>
 [CmdletBinding()]
 param(
+    [string]$Variant = "cuda13.5",
     [string]$Dll = "",
-    [string]$Expected = "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real",
+    [string]$Expected = "",
     [string]$Cuobjdump = "",
     [string]$SummaryPath = ""
 )
@@ -26,10 +28,19 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "toolchain.ps1")
 
 if (-not $Dll) {
-    $Dll = Join-Path $PSScriptRoot "runtime\build\bin\pkc_ggml-cuda.dll"
+    $Dll = Join-Path $PSScriptRoot "runtime\build\$Variant\bin\pkc_ggml-cuda.dll"
 }
 if (-not (Test-Path $Dll)) {
     throw "missing CUDA runtime DLL: $Dll"
+}
+if (-not $Expected) {
+    if ($Variant -match '^cuda12\.9(\.|$)') {
+        $Expected = "50-virtual,61-virtual,70-virtual,75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
+    } elseif ($Variant -match '^cuda12\.') {
+        $Expected = "50-virtual,61-virtual,70-virtual,75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real"
+    } else {
+        $Expected = "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
+    }
 }
 
 if (-not $Cuobjdump) {

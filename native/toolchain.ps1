@@ -54,3 +54,56 @@ function Get-ParakeetCudaRoots {
 
     return $roots | Select-Object -Unique
 }
+
+function Get-ParakeetCudaVersionString {
+    param([string]$Root)
+
+    $versionFile = Join-Path $Root "version.json"
+    if (Test-Path $versionFile) {
+        try {
+            $info = Get-Content $versionFile -Raw | ConvertFrom-Json
+            if ($info.cuda -and $info.cuda.version) { return [string]$info.cuda.version }
+        } catch {
+            # Fall back to the directory name below.
+        }
+    }
+    $leaf = ((Split-Path -Leaf $Root) -replace '^[vV]', '')
+    if ($leaf -match '^\d+\.\d+') { return $Matches[0] }
+    return "unknown"
+}
+
+function Resolve-ParakeetCudaRoot {
+    param(
+        [string]$Root = "",
+        [string]$Version = "",
+        [string[]]$Available = @()
+    )
+
+    if ($Root) {
+        if (-not (Test-Path (Join-Path $Root "bin\nvcc.exe"))) {
+            throw "nvcc.exe not found under $Root"
+        }
+        return $Root
+    }
+
+    $roots = @($Available | Where-Object { $_ -and (Test-Path (Join-Path $_ "bin\nvcc.exe")) })
+    if (-not $roots -or $roots.Count -eq 0) {
+        throw "CUDA toolkit not found (set CUDA_PATH or install under C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA)."
+    }
+
+    if ($Version) {
+        $want = (($Version.Trim()) -replace '^[vV]', '')
+        $parts = $want -split '\.'
+        $majorMinor = if ($parts.Count -ge 2) { "$($parts[0]).$($parts[1])" } else { $want }
+        foreach ($candidate in $roots) {
+            $leaf = ((Split-Path -Leaf $candidate) -replace '^[vV]', '')
+            if ($leaf -eq $want -or $leaf -eq $majorMinor -or $leaf -like "$majorMinor.*") {
+                return $candidate
+            }
+        }
+        $installed = ($roots | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
+        throw "CUDA toolkit '$Version' not found. Installed: $installed"
+    }
+
+    return $roots[0]
+}

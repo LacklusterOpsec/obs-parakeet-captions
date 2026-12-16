@@ -54,54 +54,88 @@ headers and import libraries.
 parakeet.cpp is vendored and built from a pinned commit
 (`01abde80dd018570f7590bf59fcb46a495e8c0c2`) with its shared libraries renamed
 `pkc_ggml*.dll`, so their base names cannot collide with another OBS plugin
-shipping `ggml.dll` (obs-localvocal does). The built runtime lands in
-`native\runtime\build\bin\` and is copied into
-`build_x64\rundir\<config>\obs-parakeet-captions\bin\`; the plugin uses that by
-default — no `library_path` needed. Set `library_path` to override it with your
-own build.
+shipping `ggml.dll` (obs-localvocal does). Each toolkit builds into its own
+variant directory, `native\runtime\build\<variant>\bin\` (`cuda12.9`,
+`cuda13.5`); the plugin's post-build copy takes the variant selected by
+`PKC_RUNTIME_VARIANT` (default `cuda13.5`) into
+`build_x64\rundir\<config>\obs-parakeet-captions\bin\`. The installed plugin uses
+that runtime by default — no `library_path` needed. Set `library_path` to
+override it with your own build.
 
-The runtime directory also carries the DLLs it depends on outside the build
-tree: `cublas64_13`, `cublasLt64_13`, `cudart64_13` (CUDA toolkit) and
-`vcomp140` (MSVC OpenMP). Together with the portable fatbin that is roughly
-**720 MB**, dominated by `cublasLt64_13.dll` (476 MB), so the release package is
-large by design.
+Each runtime directory also carries the DLLs it depends on outside the build
+tree: `cublas64_<major>`, `cublasLt64_<major>`, `cudart64_<major>` (CUDA toolkit;
+`_12` or `_13`) and `vcomp140` (MSVC OpenMP). Together with the portable fatbin
+that is roughly **675 MB** (`cuda13.5`) or **970 MB** (`cuda12.9`) installed per
+variant, dominated by `cublasLt64_*.dll` (~441–638 MB), so the release
+packages are large by design.
 
 ### CUDA compatibility
 
-`pkc_ggml-cuda.dll` is a fatbin, and the build defaults to a portable set:
+Two separate runtime variants are built because no single toolkit covers every
+NVIDIA GPU:
 
-| Architecture | Target | In the fatbin |
+| | **`cuda12.9`** (CUDA 12.9.x, wide) | **`cuda13.5`** (CUDA 13.5.x, modern) |
 | --- | --- | --- |
-| `sm_75` | Turing (RTX 20 / GTX 16) | PTX, JIT at first use |
-| `sm_80` | Ampere data center (A100) | PTX, JIT at first use |
-| `sm_86` | Ampere consumer (RTX 30) | cubin |
-| `sm_89` | Ada (RTX 40) | cubin |
-| `sm_90` | Hopper (H100/H200) | PTX, JIT at first use |
-| `sm_120a` | Blackwell consumer (RTX 50) | cubin |
-| `sm_121a` | Blackwell GB10 / DGX Spark | cubin |
+| Maxwell / Pascal / Volta (`sm_50`–`sm_70`) | PTX (`50-virtual`, `61-virtual`, `70-virtual`) | not supported by CUDA 13 |
+| Turing / Ampere data center / Hopper (`sm_75`, `sm_80`, `sm_90`) | PTX | PTX |
+| Ampere consumer / Ada (`sm_86`, `sm_89`) | cubin | cubin |
+| Blackwell consumer / GB10 (`sm_120a`, `sm_121a`) | cubin | cubin |
+| Driver requirement | CUDA 12.x minor-version floor: Windows 528.33+ / Linux 525+ (matched 12.9 driver ~R575/R576) | CUDA 13.x floor R580+; full 13.5 features/new platforms need R620+ |
 
-The default is defined in `native/runtime/CMakeLists.txt` and
-`native/build-runtime.ps1`. A development build can intentionally target only
-the local GPU for speed:
+CUDA 12.9 is the last 12.x toolkit with offline compilation for Maxwell,
+Pascal and Volta, and it also adds Blackwell `sm_121a`; CUDA 12.8 is not used
+because it lacks `sm_121a`. CUDA 13.5 drops pre-Turing GPUs but adds the newest
+13.5 platforms. PTX paths rely on driver JIT; on older drivers within a major
+family, use a driver from the toolkit's matching branch or newer for PTX-heavy
+setups.
+
+`native/build-runtime.ps1` chooses the portable architecture list for the
+selected toolkit when `-CudaArchitectures` is omitted. A development build can
+target only the local GPU for speed:
 
 ```powershell
-pwsh -File native/build-runtime.ps1 -CudaArchitectures native
+pwsh -File native/build-runtime.ps1 -CudaVersion 13.5 -CudaArchitectures native
 ```
 
 Use the portable default for anything you distribute. Verify an artefact with:
 
 ```powershell
-pwsh -File native/check-cuda-arch.ps1
-# or, for a build-GPU-only development artefact:
-pwsh -File native/check-cuda-arch.ps1 -Expected 120a
+pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5
+pwsh -File native/check-cuda-arch.ps1 -Variant cuda12.9
+# or for a build-GPU-only development artefact:
+pwsh -File native/check-cuda-arch.ps1 -Dll native\runtime\build\cuda13.5\bin\pkc_ggml-cuda.dll -Expected 120a
 ```
 
 The check prints the embedded cubins/PTX and fails if any requested
 architecture is missing. The **Runtime Compatibility** GitHub workflow builds
-the portable fatbin on a Windows runner and runs that check; dispatch it with
-a self-hosted GPU runner label for an on-device run. Architectures older than
-`sm_75` (Maxwell/Pascal/Volta) are not supported by CUDA 13 and fall back to
-the CPU path, which is compiled with `/arch:AVX2`.
+both variants in a matrix, verifies each fatbin, builds the plugin, and
+packages `obs-parakeet-captions-cuda12.9.zip` and
+`obs-parakeet-captions-cuda13.5.zip`. Dispatch it with a self-hosted GPU runner
+label for an on-device run. The CPU path is compiled with `/arch:AVX2`.
+
+### Realtime EOU latency
+
+With the `realtime_eou_120m-v1` model on the CUDA backend, streaming runs many
+small chunks. Measured on the development RTX 5060 Ti with the q8_0 model:
+model load ~0.25 s, a 22.4 s clip processed in ~1.7 s (about 13x real time), and
+words finalized roughly 0.2–0.6 s after they are spoken. The f16 file in the
+same harness was slower (~6x real time, ~3.7 s for the clip) and larger, so
+q8_0 is the better choice on this GPU. The worker log line
+`worker: in=… out=… words=… lines=… dropped=… idle=…` shows whether audio is
+keeping up: `dropped` should stay constant during a session, and `in`/`out`
+should track wall-clock seconds. If captions feel late:
+
+- Check that a CUDA GPU is actually selected (the runtime prints `pk::Backend
+  using device: CUDA0` to stderr when run outside OBS; force CPU for comparison
+  with `PARAKEET_DEVICE=cpu`).
+- Avoid running several transcription plugins on the GPU at once (for example
+  LocalVocal Whisper filters alongside Parakeet); they contend for VRAM/GPU.
+- Lower **Max line length** (2–3 s) when speech is continuous, so lines roll
+  over sooner instead of waiting for the default 6 s flush.
+- A restarted worker discards stale audio queued for the previous model; after
+  a model switch the first words come from new audio, not the old backlog.
+- The streaming commit waits up to 1.2 s after an `<EOU>` for a trailing word,
+  then commits rather than waiting for the next utterance.
 
 `PARAKEET_SOURCE_DIR` points the build at a local checkout instead of fetching
 the pinned commit (offline builds):
@@ -122,19 +156,19 @@ not depend on the runtime's generation state.
 pwsh -File native/fetch-runtime.ps1
 
 # 2. runtime: parakeet.dll + pkc_ggml*.dll (first build compiles ggml + CUDA)
-#    The default is a portable fatbin; add -CudaArchitectures native for a
-#    build-GPU-only development runtime.
-pwsh -File native/build-runtime.ps1 -Parallel 20
+#    Build whichever toolkit variants are installed (repeat per toolkit):
+pwsh -File native/build-runtime.ps1 -CudaVersion 13.5 -Parallel 20   # -> build\cuda13.5
+pwsh -File native/build-runtime.ps1 -CudaVersion 12.9 -Parallel 20   # -> build\cuda12.9
 
-# 3. plugin
+# 3. plugin (select which runtime variant is copied into rundir for deployment)
 $cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-& $cmake --preset windows-x64
+& $cmake --preset windows-x64 -DPKC_RUNTIME_VARIANT=cuda13.5
 & $cmake --build --preset windows-x64 --parallel 20
 ```
 
-The plugin's post-build step copies the runtime into
-`build_x64\rundir\<config>\obs-parakeet-captions\bin\`. If the runtime has not
-been built, the copy warns and the plugin still works with an explicit
+The plugin's post-build step copies the selected runtime variant into
+`build_x64\rundir\<config>\obs-parakeet-captions\bin\`. If that runtime variant
+has not been built, the copy warns and the plugin still works with an explicit
 `library_path`.
 
 Output:
@@ -188,7 +222,7 @@ Development checks (no OBS needed):
 | `cmake --build --preset windows-x64 --target check-catalog` | Hugging Face tree fetch and parse (needs network) |
 | `pwsh -File native/check-download.ps1` | full download, resume, cancel+resume, corruption quarantine (needs network) |
 | `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
-| `pwsh -File native/check-cuda-arch.ps1` | cubins/PTX in `pkc_ggml-cuda.dll` against the portable architecture list |
+| `pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5` | cubins/PTX in `pkc_ggml-cuda.dll` against the variant's portable architecture list (`cuda12.9` adds the pre-Turing virtual architectures and `121a-real`) |
 
 ## Models
 
@@ -323,13 +357,26 @@ after the filter (set a negative offset for a recording that began later).
 
 ```powershell
 pwsh -File native/package.ps1
+# one variant only:
+pwsh -File native/package.ps1 -RuntimeVariant cuda13.5
 ```
 
-Produces `dist\obs-parakeet-captions.zip` (~547 MB) containing the plugin, the
-locale data, and the complete runtime under
-`data\obs-plugins\obs-parakeet-captions\bin\` (installed size ~720 MB,
-dominated by `cublasLt64_13.dll`). Extract it into the OBS installation root; no
-models are included.
+With no `-RuntimeVariant`, every built variant under `native/runtime/build/`
+is packaged separately and each fatbin is verified first:
+
+```
+dist\obs-parakeet-captions-cuda12.9.zip   # wide: Maxwell/Pascal/Volta through Blackwell
+                                          # ~704 MB zip, ~970 MB installed
+dist\obs-parakeet-captions-cuda13.5.zip   # modern: Turing through Blackwell, CUDA 13.5
+                                          # ~505 MB zip, ~675 MB installed
+```
+
+Each zip contains the plugin, the locale data, and that variant's complete
+runtime under `data\obs-plugins\obs-parakeet-captions\bin\` (dominated by
+`cublasLt64_*.dll`). Extract the package you need into the OBS installation
+root; no models are included. The two variants cannot be merged into one folder
+because both ship `pkc_ggml-cuda.dll` with the same name and depend on
+different CUDA runtime major versions.
 
 ## Settings pane
 

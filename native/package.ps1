@@ -1,36 +1,48 @@
 <#
 .SYNOPSIS
-    Build a release folder and zip for the plugin.
+    Build one or more release zip packages for the plugin, one per CUDA runtime variant.
 
 .DESCRIPTION
-    Produces dist\obs-parakeet-captions\ with the layout OBS expects when the
-    contents are extracted into the OBS installation:
+    Produces a separate directory and zip per built runtime variant:
+
+      dist\obs-parakeet-captions-<variant>.zip
+      dist\obs-parakeet-captions-<variant>\obs-parakeet-captions\...
+
+    Each zip contains the plugin, locale data and the complete runtime for that
+    variant:
 
       obs-plugins\64bit\obs-parakeet-captions.dll
       data\obs-plugins\obs-parakeet-captions\locale\en-US.ini
+      data\obs-plugins\obs-parakeet-captions\bin\*.dll
 
-    and zips it to dist\obs-parakeet-captions.zip.
+    With no -RuntimeVariant, every built variant under native/runtime/build/
+    that has a complete bin\ directory is packaged. Each variant's CUDA
+    architecture list is checked with check-cuda-arch.ps1 before zipping.
 
 .EXAMPLE
     pwsh -File native/package.ps1
+    pwsh -File native/package.ps1 -RuntimeVariant cuda13.5
+    pwsh -File native/package.ps1 -RuntimeVariant cuda12.9,cuda13.5 -SkipBuild
 #>
 [CmdletBinding()]
 param(
     [string]$Configuration = "RelWithDebInfo",
+    [string[]]$RuntimeVariant = @(),
     [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "toolchain.ps1")
+
 $build = Join-Path $root "build_x64\$Configuration"
 $dll = Join-Path $build "obs-parakeet-captions.dll"
 $locale = Join-Path $root "build_x64\rundir\$Configuration\obs-parakeet-captions\locale"
-$runtime = Join-Path $root "build_x64\rundir\$Configuration\obs-parakeet-captions\bin"
-$runtimeSource = Join-Path $root "native\runtime\build\bin"
+$runtimeRoot = Join-Path $root "native\runtime\build"
 $dist = Join-Path $root "dist"
 
 if (-not $SkipBuild) {
-    $cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    $cmake = Get-ParakeetCMake
     & $cmake --build --preset windows-x64
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 }
@@ -38,37 +50,72 @@ if (-not $SkipBuild) {
 if (-not (Test-Path $dll)) { throw "missing $dll" }
 if (-not (Test-Path $locale)) { throw "missing $locale" }
 
-# The plugin's post-build step copies the runtime, but a runtime rebuilt after
-# the last plugin build would otherwise leave a stale pkc_ggml-cuda.dll in the
-# rundir (and in the zip). Refresh it here when the runtime build tree exists.
-if (Test-Path $runtimeSource) {
-    New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-    Copy-Item (Join-Path $runtimeSource "*.dll") $runtime -Force
+if (-not $RuntimeVariant -or $RuntimeVariant.Count -eq 0) {
+    if (Test-Path $runtimeRoot) {
+        $RuntimeVariant = @(
+            Get-ChildItem $runtimeRoot -Directory |
+                Where-Object {
+                    (Test-Path (Join-Path $_.FullName "bin\parakeet.dll")) -and
+                    (Test-Path (Join-Path $_.FullName "bin\pkc_ggml-cuda.dll"))
+                } |
+                Sort-Object Name |
+                ForEach-Object { $_.Name }
+        )
+    }
+}
+if (-not $RuntimeVariant -or $RuntimeVariant.Count -eq 0) {
+    throw "no built runtime variants under $runtimeRoot; run native/build-runtime.ps1 first"
 }
 
-if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-$pluginDir = Join-Path $dist "obs-parakeet-captions\obs-plugins\64bit"
-$dataDir = Join-Path $dist "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\locale"
-New-Item -ItemType Directory -Force -Path $pluginDir, $dataDir | Out-Null
+$built = @()
+foreach ($variant in ($RuntimeVariant | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    $variantBuild = Join-Path $runtimeRoot $variant
+    $variantBin = Join-Path $variantBuild "bin"
+    if (-not (Test-Path (Join-Path $variantBin "parakeet.dll")) -or
+        -not (Test-Path (Join-Path $variantBin "pkc_ggml-cuda.dll"))) {
+        throw "runtime variant '$variant' is not built at $variantBin; run: pwsh -File native/build-runtime.ps1 -CudaVersion <version>"
+    }
 
-Copy-Item $dll $pluginDir
-Copy-Item (Join-Path $locale "en-US.ini") $dataDir
+    & (Join-Path $PSScriptRoot "check-cuda-arch.ps1") -Variant $variant
+    if ($LASTEXITCODE -ne 0) {
+        throw "CUDA architecture check failed for runtime variant '$variant'"
+    }
 
-# Vendored parakeet runtime (parakeet.dll + pkc_ggml*.dll). Optional: a build
-# without the vendored runtime still packages, just without it.
-$runtimeDest = Join-Path $dist "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\bin"
-if (Test-Path $runtime) {
-    New-Item -ItemType Directory -Force -Path $runtimeDest | Out-Null
-    Copy-Item (Join-Path $runtime "*.dll") $runtimeDest
-} else {
-    Write-Warning "no vendored runtime at $runtime; package will not be self-contained"
+    $stage = Join-Path $dist "obs-parakeet-captions-$variant"
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    $zip = Join-Path $dist "obs-parakeet-captions-$variant.zip"
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+
+    $pluginDir = Join-Path $stage "obs-parakeet-captions\obs-plugins\64bit"
+    $dataDir = Join-Path $stage "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\locale"
+    $runtimeDest = Join-Path $stage "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\bin"
+    New-Item -ItemType Directory -Force -Path $pluginDir, $dataDir, $runtimeDest | Out-Null
+
+    Copy-Item $dll $pluginDir
+    Copy-Item (Join-Path $locale "en-US.ini") $dataDir
+    Copy-Item (Join-Path $variantBin "*.dll") $runtimeDest
+
+    Compress-Archive -Path (Join-Path $stage "obs-parakeet-captions\*") -DestinationPath $zip
+
+    $zipItem = Get-Item $zip
+    $built += [pscustomobject]@{
+        Variant = $variant
+        Zip     = $zip
+        MB      = [math]::Round($zipItem.Length / 1MB, 1)
+    }
+    Write-Host "Package [$variant]: $zip ($($built[-1].MB) MB)"
+    Write-Host "  runtime: $variantBin"
 }
 
-$zip = Join-Path $dist "obs-parakeet-captions.zip"
-Compress-Archive -Path (Join-Path $dist "obs-parakeet-captions\*") -DestinationPath $zip
-
-Write-Host "Package: $zip"
-Write-Host "Extract into the OBS install root (next to obs64.exe)."
+Write-Host ""
+Write-Host "Extract a package into the OBS install root (next to obs64.exe)."
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::OpenRead($zip).Entries | ForEach-Object { Write-Host "  $($_.FullName)" }
+foreach ($item in $built) {
+    Write-Host "  $($item.Zip)"
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($item.Zip)
+    $archive.Entries | Where-Object { $_.FullName -match '\.dll$|en-US\.ini$' } |
+        ForEach-Object { Write-Host "    $($_.FullName) ($([math]::Round($_.Length / 1MB, 1)) MB)" }
+    $archive.Dispose()
+}

@@ -1,10 +1,12 @@
 name: Runtime Compatibility
 
-# Builds the vendored parakeet.cpp CUDA runtime for a portable fatbin and
-# verifies that every requested architecture is actually present in
-# pkc_ggml-cuda.dll. GitHub-hosted Windows runners have no GPU, so this checks
-# the artefact rather than running inference; point the workflow at a
-# self-hosted GPU runner with the `runner` input for an on-device smoke test.
+# Builds one standalone package per CUDA toolkit variant:
+#   cuda12.9  - wide/hardware-compatibility build (Maxwell/Pascal/Volta through Blackwell)
+#   cuda13.5  - modern build (Turing through Blackwell/Rubin, no pre-Turing)
+# Each matrix leg builds and verifies its fatbin, builds the OBS plugin, and
+# packages dist/obs-parakeet-captions-<variant>.zip. GitHub-hosted runners have
+# no GPU, so verification checks the embedded architectures rather than running
+# inference; dispatch with a self-hosted GPU runner label for an on-device run.
 
 on:
   workflow_dispatch:
@@ -14,20 +16,10 @@ on:
         required: false
         default: windows-2022
         type: string
-      cuda_version:
-        description: CUDA toolkit version to install when nvcc is missing
+      upload_artifacts:
+        description: Upload the two package zips as artifacts
         required: false
-        default: "13.5.0"
-        type: string
-      cuda_architectures:
-        description: Comma-separated CMAKE_CUDA_ARCHITECTURES list
-        required: false
-        default: "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
-        type: string
-      upload_runtime:
-        description: Upload the built runtime DLLs as an artifact
-        required: false
-        default: false
+        default: true
         type: boolean
   pull_request:
     paths:
@@ -36,7 +28,9 @@ on:
       - "native/fetch-runtime.ps1"
       - "native/toolchain.ps1"
       - "native/check-cuda-arch.ps1"
-      - "cmake/patches/**"
+      - "native/package.ps1"
+      - "cmake/copy-runtime.cmake"
+      - "CMakeLists.txt"
       - ".github/workflows/runtime-compat.yaml"
   push:
     branches:
@@ -47,7 +41,9 @@ on:
       - "native/fetch-runtime.ps1"
       - "native/toolchain.ps1"
       - "native/check-cuda-arch.ps1"
-      - "cmake/patches/**"
+      - "native/package.ps1"
+      - "cmake/copy-runtime.cmake"
+      - "CMakeLists.txt"
       - ".github/workflows/runtime-compat.yaml"
 
 permissions:
@@ -58,10 +54,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-cuda:
-    name: Build CUDA fatbin 🧱
+  runtime-packages:
+    name: Build ${{ matrix.variant }} 📦
     runs-on: ${{ github.event.inputs.runner || 'windows-2022' }}
-    timeout-minutes: 240
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cuda12.9
+            cuda: "12.9.2"
+            cuda_major_minor: "12.9"
+            architectures: "50-virtual,61-virtual,70-virtual,75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
+          - variant: cuda13.5
+            cuda: "13.5.1"
+            cuda_major_minor: "13.5"
+            architectures: "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real"
     defaults:
       run:
         shell: pwsh
@@ -70,25 +78,27 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Detect CUDA toolkit 🔎
+      - name: Detect CUDA ${{ matrix.cuda_major_minor }} 🔎
         id: cuda
         run: |
-          $nvcc = Get-Command nvcc.exe -ErrorAction SilentlyContinue
-          if ($nvcc) {
+          . ./native/toolchain.ps1
+          try {
+            $root = Resolve-ParakeetCudaRoot -Version "${{ matrix.cuda_major_minor }}"
             "present=true" >> $env:GITHUB_OUTPUT
-            Write-Host "Using existing nvcc: $($nvcc.Source)"
-          } else {
+            Write-Host "Using existing CUDA: $root"
+          } catch {
             "present=false" >> $env:GITHUB_OUTPUT
+            Write-Host "CUDA ${{ matrix.cuda_major_minor }} is not installed on this runner."
           }
 
       # PR #448 adds CUDA 13.4/13.5 links to the action. Pin the fork commit
       # until that PR is merged; then switch back to Jimver/cuda-toolkit@v0.2.
-      - name: Install CUDA Toolkit 🛠️
+      - name: Install CUDA Toolkit ${{ matrix.cuda }} 🛠️
         if: steps.cuda.outputs.present != 'true'
         uses: vhrabar/cuda-toolkit@b94bc483a121f436bf549ee03ee2646fc38e068e
         with:
-          cuda: ${{ github.event.inputs.cuda_version || '13.5.0' }}
-          log-file-suffix: windows-cuda-runtime-compat.txt
+          cuda: ${{ matrix.cuda }}
+          log-file-suffix: windows-${{ matrix.variant }}.txt
 
       - name: Show toolchain 🧰
         run: |
@@ -102,27 +112,43 @@ jobs:
       - name: Fetch parakeet.cpp 📥
         run: ./native/fetch-runtime.ps1
 
-      - name: Build runtime 🧱
-        env:
-          CUDA_ARCHITECTURES: ${{ github.event.inputs.cuda_architectures || '75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real' }}
+      - name: Build runtime ${{ matrix.variant }} 🧱
         run: |
           ./native/build-runtime.ps1 `
-            -CudaArchitectures $env:CUDA_ARCHITECTURES `
+            -CudaVersion "${{ matrix.cuda_major_minor }}" `
+            -Variant "${{ matrix.variant }}" `
+            -CudaArchitectures "${{ matrix.architectures }}" `
             -Parallel ([Environment]::ProcessorCount)
 
-      - name: Verify CUDA architectures ✅
-        env:
-          CUDA_ARCHITECTURES: ${{ github.event.inputs.cuda_architectures || '75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real' }}
+      - name: Verify CUDA architectures ${{ matrix.variant }} ✅
         run: |
           ./native/check-cuda-arch.ps1 `
-            -Expected $env:CUDA_ARCHITECTURES `
+            -Variant "${{ matrix.variant }}" `
+            -Expected "${{ matrix.architectures }}" `
             -SummaryPath $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload runtime DLLs 📡
-        if: fromJSON(github.event.inputs.upload_runtime || 'false')
+      - name: Configure plugin ⚙️
+        run: |
+          cmake --preset windows-x64 "-DPKC_RUNTIME_VARIANT=${{ matrix.variant }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build plugin 🧱
+        run: |
+          cmake --build --preset windows-x64 --config RelWithDebInfo --parallel ([Environment]::ProcessorCount)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package ${{ matrix.variant }} 📦
+        run: |
+          ./native/package.ps1 `
+            -Configuration RelWithDebInfo `
+            -RuntimeVariant "${{ matrix.variant }}" `
+            -SkipBuild
+
+      - name: Upload package ${{ matrix.variant }} 📡
+        if: fromJSON(github.event.inputs.upload_artifacts || 'false')
         uses: actions/upload-artifact@v4
         with:
-          name: parakeet-runtime-windows-x64-${{ github.sha }}
-          path: native/runtime/build/bin/*.dll
+          name: obs-parakeet-captions-${{ matrix.variant }}-${{ github.sha }}
+          path: dist/obs-parakeet-captions-${{ matrix.variant }}.zip
           if-no-files-found: error
           retention-days: 7

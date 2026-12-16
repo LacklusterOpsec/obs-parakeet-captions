@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
 
-# Portable default: cubins for Turing 86 / Ada 89 / Blackwell 120a, 121a plus
-# PTX for 75 / 80 / 90 so the driver can JIT on Turing, Ampere and Hopper.
-# Override with -DPARAKEET_CUDA_ARCHITECTURES=native for a quick build for the
-# local GPU only (that is what development builds used to do implicitly).
+# Portable default for a direct CMake configure: modern CUDA 13.x list.
+# native/build-runtime.ps1 selects the right list for the toolkit (12.9 adds
+# the pre-Turing virtual architectures and 121a-real; use it for distribution).
 set(PARAKEET_CUDA_ARCHITECTURES "75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real" CACHE STRING
     "Comma-separated CUDA architectures. Use 'native' to compile only for the build GPU.")
 
