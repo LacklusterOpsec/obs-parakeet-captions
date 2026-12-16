@@ -9,7 +9,7 @@ struct pc_ring {
 	size_t capacity; /* power of two */
 	atomic_uint_fast64_t write_index;
 	atomic_uint_fast64_t read_index;
-	uint64_t dropped;
+	atomic_uint_fast64_t dropped;
 };
 
 static size_t next_power_of_two(size_t n)
@@ -59,7 +59,8 @@ size_t pc_ring_write(pc_ring *ring, const float *frames, size_t count)
 
 	free_frames = ring->capacity - (size_t)(write - read);
 	if (count > free_frames) {
-		ring->dropped += count - free_frames;
+		atomic_fetch_add_explicit(&ring->dropped, count - free_frames,
+					  memory_order_relaxed);
 		count = free_frames;
 	}
 	if (count == 0)
@@ -107,6 +108,17 @@ size_t pc_ring_read(pc_ring *ring, float *out, size_t max_frames)
 	return available;
 }
 
+void pc_ring_discard(pc_ring *ring)
+{
+	uint64_t write;
+
+	if (!ring)
+		return;
+	write = atomic_load_explicit(&ring->write_index, memory_order_acquire);
+	atomic_store_explicit(&ring->read_index, write, memory_order_release);
+	atomic_store_explicit(&ring->dropped, 0, memory_order_relaxed);
+}
+
 size_t pc_ring_available(const pc_ring *ring)
 {
 	uint64_t write, read;
@@ -121,5 +133,5 @@ size_t pc_ring_available(const pc_ring *ring)
 
 uint64_t pc_ring_dropped(const pc_ring *ring)
 {
-	return ring ? ring->dropped : 0;
+	return ring ? atomic_load_explicit(&ring->dropped, memory_order_relaxed) : 0;
 }

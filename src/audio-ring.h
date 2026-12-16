@@ -25,5 +25,9 @@ size_t pc_ring_write(pc_ring *ring, const float *frames, size_t count);
 /* Reads up to `max_frames`. Returns frames read. */
 size_t pc_ring_read(pc_ring *ring, float *out, size_t max_frames);
 
+/* Discards frames already queued and resets the drop counter. Call when a new
+ * worker starts so a restarted model does not process stale audio. */
+void pc_ring_discard(pc_ring *ring);
+
 size_t pc_ring_available(const pc_ring *ring);
 uint64_t pc_ring_dropped(const pc_ring *ring);

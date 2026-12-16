@@ -40,6 +40,7 @@
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
 #define LINE_COUNT 5
 #define LINE_LEN 512
+#define STREAM_EOU_GRACE_SECONDS 1.2 /* max wait for a trailing word after <EOU> */
 
 struct pc_worker {
 	pc_ring *ring;
@@ -840,6 +841,8 @@ static void streaming_commit(pc_worker *w)
 	char line[2048];
 	size_t used = 0;
 	int split, i;
+	double now = (double)w->frames_out / TARGET_RATE;
+	int grace_expired = now >= (double)w->boundary + STREAM_EOU_GRACE_SECONDS;
 
 	if (!w->have_boundary)
 		return;
@@ -848,11 +851,20 @@ static void streaming_commit(pc_worker *w)
 		if (w->words[split].end > w->boundary)
 			break;
 	}
-	/* Wait for a word *past* the boundary. At the <EOU> feed the words array is
-	 * still empty and the trailing word arrives later, so committing as soon as
-	 * any word is <= boundary splits "…is" / "complete …". */
-	if (split <= 0 || split >= w->word_count)
+	/* If no word past the boundary has arrived yet, normally wait so a
+	 * trailing word still finalized by the decoder stays on this line. After
+	 * the grace window, commit what is available instead of waiting for the
+	 * next utterance: at the end of a turn in silence that wait could last
+	 * until the next speech or the max-line flush. */
+	if (split <= 0) {
+		if (grace_expired)
+			w->have_boundary = 0;
 		return;
+	}
+	if (split >= w->word_count && !grace_expired)
+		return;
+	if (split > w->word_count)
+		split = w->word_count;
 
 	line[0] = '\0';
 	for (i = 0; i < split; ++i) {
@@ -893,6 +905,7 @@ static void streaming_flush(pc_worker *w)
 		used += (size_t)n;
 	}
 	push_line(w, line);
+	w->transcribed++;
 	if (w->srt && w->word_count > 0)
 		pc_srt_add(w->srt, w->words[0].start, w->words[w->word_count - 1].end, line);
 	w->word_count = 0;
@@ -906,6 +919,8 @@ static DWORD WINAPI worker_main(LPVOID param)
 	pc_worker *w = param;
 	struct resample_info src = {0}, dst = {0};
 	size_t max_out;
+
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
 	w->pk = pc_pk_open(w->library, w->model, w->component[0] ? w->component : NULL, w->status,
 			   sizeof(w->status));
@@ -1225,6 +1240,11 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	InitializeCriticalSection(&w->bank_lock);
 	w->ring = ring;
 	w->source_rate = source_rate > 0 ? source_rate : 48000;
+
+	/* A restarted worker must not replay audio buffered for the previous
+	 * model (up to the ring's ~5 s capacity). Drop the stale backlog before
+	 * the new worker starts; audio arriving during model load is kept. */
+	pc_ring_discard(ring);
 	snprintf(w->library, sizeof(w->library), "%s",
 		 config->library_path ? config->library_path : "");
 	snprintf(w->model, sizeof(w->model), "%s",

@@ -76,6 +76,34 @@ static void test_ring_overflow_drops_incoming(void)
 	pc_ring_destroy(ring);
 }
 
+static void test_ring_discard(void)
+{
+	pc_ring *ring = pc_ring_create(4096);
+	float in[16] = {0};
+	float *big = calloc(5000, sizeof(float));
+	float out[16];
+	size_t accepted;
+
+	CHECK(ring != NULL && big != NULL, "discard setup allocation failed");
+	CHECK(pc_ring_write(ring, in, 10) == 10, "discard setup write failed");
+	accepted = pc_ring_write(ring, big, 5000);
+	CHECK(pc_ring_available(ring) == 4096, "ring not full before discard (%zu)",
+	      pc_ring_available(ring));
+	CHECK(pc_ring_dropped(ring) > 0, "expected overflow before discard");
+	(void)accepted;
+
+	pc_ring_discard(ring);
+	CHECK(pc_ring_available(ring) == 0, "discard left %zu frames queued",
+	      pc_ring_available(ring));
+	CHECK(pc_ring_dropped(ring) == 0, "discard did not reset dropped counter");
+	CHECK(pc_ring_read(ring, out, 16) == 0, "discard left readable data");
+
+	CHECK(pc_ring_write(ring, in, 8) == 8, "write after discard failed");
+	CHECK(pc_ring_read(ring, out, 16) == 8, "read after discard returned wrong count");
+	free(big);
+	pc_ring_destroy(ring);
+}
+
 static void test_downmix(void)
 {
 	float a[4] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -112,6 +140,7 @@ int main(void)
 {
 	test_ring_ordering();
 	test_ring_overflow_drops_incoming();
+	test_ring_discard();
 	test_downmix();
 
 	if (failures) {
