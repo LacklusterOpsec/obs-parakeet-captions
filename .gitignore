@@ -5,6 +5,7 @@
 !/.github
 !/cmake
 !/data
+!/docs
 !/src
 !/tests
 !/native

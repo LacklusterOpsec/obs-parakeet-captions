@@ -21,6 +21,17 @@ Native OBS plugin for live captions transcribed locally by
 - Transcription and streaming live in-process through `parakeet.dll`
   (ABI 11), with the cache-aware EOU model for word-by-word output.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/filter-pane.png" width="600" alt="Parakeet Captions filter properties"><br>
+  <sub><b>Filter properties</b> — model, captioning, speaker-label and subtitle settings with live status.</sub>
+</p>
+
+| Models and Speakers — Models | Models and Speakers — Speakers |
+| :---: | :---: |
+| <img src="docs/screenshots/model-manager-models.png" width="460" alt="Models tab filtered to realtime models"><br><sub><b>Models</b> — searchable catalogue with size, licence and local state.</sub> | <img src="docs/screenshots/model-manager-speakers.png" width="460" alt="Speakers tab"><br><sub><b>Speakers</b> — review, rename and merge enrolled voices.</sub> |
+
 ## Requirements
 
 | What | Notes |
