@@ -20,6 +20,8 @@
 !LICENSE
 !README.md
 !CONTRIBUTING.md
+!THIRD_PARTY_NOTICES.md
+!/licenses
 
 # Exclude lock files
 *.lock.json

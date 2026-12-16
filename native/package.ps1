@@ -38,6 +38,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root "build_x64\$Configuration"
 $dll = Join-Path $build "obs-parakeet-captions.dll"
 $locale = Join-Path $root "build_x64\rundir\$Configuration\obs-parakeet-captions\locale"
+$license = Join-Path $root "LICENSE"
+$notices = Join-Path $root "THIRD_PARTY_NOTICES.md"
+$licensesDir = Join-Path $root "licenses"
 $runtimeRoot = Join-Path $root "native\runtime\build"
 $dist = Join-Path $root "dist"
 
@@ -49,6 +52,8 @@ if (-not $SkipBuild) {
 
 if (-not (Test-Path $dll)) { throw "missing $dll" }
 if (-not (Test-Path $locale)) { throw "missing $locale" }
+if (-not (Test-Path $license)) { throw "missing $license" }
+if (-not (Test-Path $notices)) { throw "missing $notices" }
 
 if (-not $RuntimeVariant -or $RuntimeVariant.Count -eq 0) {
     if (Test-Path $runtimeRoot) {
@@ -91,11 +96,18 @@ foreach ($variant in ($RuntimeVariant | ForEach-Object { $_.Trim() } | Where-Obj
     $pluginDir = Join-Path $stage "obs-parakeet-captions\obs-plugins\64bit"
     $dataDir = Join-Path $stage "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\locale"
     $runtimeDest = Join-Path $stage "obs-parakeet-captions\data\obs-plugins\obs-parakeet-captions\bin"
+    $licenseDest = Join-Path $stage "obs-parakeet-captions\licenses"
     New-Item -ItemType Directory -Force -Path $pluginDir, $dataDir, $runtimeDest | Out-Null
 
     Copy-Item $dll $pluginDir
     Copy-Item (Join-Path $locale "en-US.ini") $dataDir
     Copy-Item (Join-Path $variantBin "*.dll") $runtimeDest
+    Copy-Item $license (Join-Path $stage "obs-parakeet-captions\LICENSE")
+    Copy-Item $notices (Join-Path $stage "obs-parakeet-captions\THIRD_PARTY_NOTICES.md")
+    if (Test-Path $licensesDir) {
+        New-Item -ItemType Directory -Force -Path $licenseDest | Out-Null
+        Copy-Item (Join-Path $licensesDir "*") $licenseDest -Recurse
+    }
 
     Compress-Archive -Path (Join-Path $stage "obs-parakeet-captions\*") -DestinationPath $zip
 
@@ -115,7 +127,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 foreach ($item in $built) {
     Write-Host "  $($item.Zip)"
     $archive = [System.IO.Compression.ZipFile]::OpenRead($item.Zip)
-    $archive.Entries | Where-Object { $_.FullName -match '\.dll$|en-US\.ini$' } |
+    $archive.Entries | Where-Object { $_.FullName -match '\.dll$|en-US\.ini$|(^|/)LICENSE$|THIRD_PARTY_NOTICES\.md$|^licenses/' } |
         ForEach-Object { Write-Host "    $($_.FullName) ($([math]::Round($_.Length / 1MB, 1)) MB)" }
     $archive.Dispose()
 }

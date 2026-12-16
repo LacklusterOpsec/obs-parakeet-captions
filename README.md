@@ -380,8 +380,10 @@ dist\obs-parakeet-captions-cuda13.5.zip   # modern: Turing through Blackwell, CU
 
 Each zip contains the plugin, the locale data, and that variant's complete
 runtime under `data\obs-plugins\obs-parakeet-captions\bin\` (dominated by
-`cublasLt64_*.dll`). Extract the package you need into the OBS installation
-root; no models are included. The two variants cannot be merged into one folder
+`cublasLt64_*.dll`), plus `LICENSE`, `THIRD_PARTY_NOTICES.md` and the NVIDIA
+CUDA EULA texts under `licenses\` at the zip root. Extract the package you need
+into the OBS installation root; no models are included. The two variants cannot
+be merged into one folder
 because both ship `pkc_ggml-cuda.dll` with the same name and depend on
 different CUDA runtime major versions.
 
