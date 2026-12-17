@@ -16,6 +16,18 @@ int pc_model_path(const char *filename, char *out, size_t len);
  * per-family licence map. Never returns NULL. */
 const char *pc_model_licence(const char *filename);
 
+/* Heuristic speed/quality estimate (0..10) for a captioning ASR model file.
+ * `score` is sqrt(speed * quality), so higher is a better speed/quality
+ * balance. Returns 1 and fills *out for known ASR models; returns 0 for helper
+ * models (VAD/diarization) and unknown local files. */
+typedef struct {
+	double speed;
+	double quality;
+	double score;
+} pc_model_rating;
+
+int pc_model_rate(const char *filename, pc_model_rating *out);
+
 typedef enum {
 	PC_LOCAL_NONE = 0, /* not downloaded */
 	PC_LOCAL_PARTIAL,  /* a .part file exists and can be resumed */

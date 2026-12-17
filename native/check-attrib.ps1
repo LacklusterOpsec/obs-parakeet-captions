@@ -4,26 +4,29 @@
 
 .DESCRIPTION
     Sets the PRK_LIB / PRK_BUNDLE / PRK_CLIP environment variables the test
-    harness reads, then builds and runs it. Defaults point at this machine's
-    parakeet-dist build and the standard bundle; override any of them.
+    harness reads, then builds and runs it. Pass the runtime DLL, bundle GGUF
+    and a test audio clip explicitly.
 
 .EXAMPLE
-    pwsh -File native/check-attrib.ps1 -Clip C:\clips\two_speakers.wav
+    pwsh -File native/check-attrib.ps1 -Lib C:\path\to\parakeet.dll -Bundle C:\models\parakeet-bundle-standard.gguf -Clip C:\clips\two_speakers.wav
 
 .EXAMPLE
-    pwsh -File native/check-attrib.ps1 -Lib K:\other\parakeet.dll -Bundle K:\models\bundle.gguf -Clip C:\clips\a.wav
+    pwsh -File native/check-attrib.ps1 -Lib C:\src\parakeet-dist\parakeet.dll -Bundle C:\models\bundle.gguf -Clip C:\clips\a.wav
 #>
 [CmdletBinding()]
 param(
-    [string]$Lib = "C:\src\parakeet-dist\parakeet.dll",
-    [string]$Bundle = "C:\Models\parakeet.bin\parakeet-bundle-standard.gguf",
-    [string]$Clip = "C:\Users\user\AppData\Local\Temp\opencode\two_utt.wav",
+    [string]$Lib = "",
+    [string]$Bundle = "",
+    [string]$Clip = "",
     [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
+if (-not $Lib -or -not $Bundle -or -not $Clip) {
+    throw "-Lib, -Bundle and -Clip are required (runtime DLL, model/bundle GGUF, test WAV)"
+}
 foreach ($path in @($Lib, $Bundle, $Clip)) {
     if (-not (Test-Path $path)) { throw "not found: $path" }
 }

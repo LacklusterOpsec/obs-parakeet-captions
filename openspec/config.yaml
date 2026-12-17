@@ -1,32 +1,33 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+context: |
+  Windows x64-only OBS plugin. Do not claim or plan Linux/macOS support unless the scope explicitly adds it.
+  Keep OBS Studio 33.0.3, Qt 6.11.1 (obs-deps 2026-10-23), and parakeet.cpp ABI 11 assumptions explicit; a version bump requires migration and verification tasks.
+  Preserve real-time OBS constraints: filter_audio stays allocation- and lock-free and pass-through; model/network work stays off the audio callback; worker state read by UI remains locked or atomic.
+  Preserve existing saved settings and scene compatibility, localization via obs_module_text/en-US.ini, runtime DLL rename/collision isolation (pkc_ggml*), and the "no bundled models or Qt DLLs" rule.
+  Model downloads stay user-initiated, resumable, SHA-256 verified, quarantined on mismatch, and never overwrite or delete an existing GGUF.
+  Speaker-bank changes preserve the 16-speaker cap, encoder-tagged persistence, and non-rewriting caption/SRT history.
+  Committed docs and screenshots must not expose local usernames or machine paths, and old screenshot revisions must not be added to git history.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - State explicit out-of-scope/non-goals, especially platform, cloud/offline inference, model bundling, and release/version scope.
+    - Call out compatibility impact on existing OBS settings, scenes, speaker bank, and SRT output.
+  design:
+    - Identify thread and locking ownership; keep filter_audio non-blocking and lock-free.
+    - Note pinned OBS/Qt/parakeet assumptions and any runtime variant or packaging effects (cuda12.9 vs cuda13.5).
+  specs:
+    - Describe observable behavior, failure modes, and recovery paths (missing runtime/model, offline catalogue, corrupted download, disabled labels).
+    - Keep requirements aligned with existing capability names under openspec/specs/.
+  tasks:
+    - Include host validation (at least check-api and check-audio) and OBS smoke testing for UI/worker/model/speaker changes.
+    - Include openspec validate <change> --strict before completion.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - Run host tests after code changes; do not rebuild or replace the user's OBS install unless explicitly requested.
+      - Keep changes focused; do not commit .deps/, build_x64/, dist/, native/runtime/build/, models, or local-only files.
+  archive:
+    guidance:
+      - Run openspec validate --strict, sync specs before archiving, and record any skipped verification explicitly.

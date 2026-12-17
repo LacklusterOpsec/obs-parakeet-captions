@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -101,6 +102,141 @@ const char *pc_model_licence(const char *filename)
 			return licences[i].label;
 
 	return "unknown";
+}
+
+/*
+ * Speed/quality heuristic for the Models tab. Base scores describe the q8_0
+ * family member on the project's CUDA target and come from the parakeet.cpp
+ * quantization/performance notes plus README measurements: 0.6B TDT models
+ * are slower than 110M/120M models but more accurate; the 1.1B models are the
+ * offline-quality tier; streaming EOU is fastest to first words. Quantization
+ * factors reflect the documented accuracy/size trade-off (q8_0 is the baseline;
+ * q4_k costs roughly 1% WER; f16 is larger/slower on GPU; packed is CPU-first).
+ * Unknown and helper files deliberately have no estimate.
+ */
+typedef struct {
+	const char *prefix;
+	double speed;
+	double quality;
+} model_rating_profile;
+
+static const model_rating_profile rating_profiles[] = {
+	/* Live / streaming first */
+	{"realtime_eou_120m-v1", 10.0, 7.5},
+	{"nemotron-3.5-asr-streaming-0.6b", 5.8, 9.0},
+	{"nemotron-labs-unified-asr-0.6b", 5.0, 8.8},
+	/* Offline / segmented */
+	{"tdt_ctc-110m", 10.0, 7.0},
+	{"tdt-0.6b-v2", 7.5, 8.5},
+	{"tdt-0.6b-v3", 7.5, 8.8},
+	{"tdt-1.1b", 5.5, 9.2},
+	{"tdt_ctc-1.1b", 5.4, 9.3},
+	{"ctc-1.1b", 5.8, 8.9},
+	{"ctc-0.6b", 8.0, 8.0},
+	{"rnnt-1.1b", 5.5, 9.0},
+	{"rnnt-0.6b", 7.5, 8.0},
+	{"phonon-2.5-english", 7.0, 8.6},
+	{"phonon-2.5", 7.0, 8.7},
+	{"ultra", 7.2, 9.0},
+	{"redux", 6.8, 8.6},
+	/* All-in-one bundles */
+	{"parakeet-bundle-moondream-redux", 7.5, 8.5},
+	{"parakeet-bundle-small", 9.5, 7.3},
+	{"parakeet-bundle-standard", 7.2, 8.8},
+};
+
+static int rating_has_prefix(const char *name, const char *prefix)
+{
+	return _strnicmp(name, prefix, strlen(prefix)) == 0;
+}
+
+static int rating_trim_suffix(char *name, const char *suffix)
+{
+	size_t n = strlen(name);
+	size_t m = strlen(suffix);
+
+	if (n >= m && _stricmp(name + n - m, suffix) == 0) {
+		name[n - m] = '\0';
+		return 1;
+	}
+	return 0;
+}
+
+int pc_model_rate(const char *filename, pc_model_rating *out)
+{
+	char base[256];
+	const char *leaf;
+	const char *slash;
+	const char *backslash;
+	double speed_mult = 1.0;
+	double quality_mult = 1.0;
+	size_t i;
+
+	if (!out)
+		return 0;
+	out->speed = 0.0;
+	out->quality = 0.0;
+	out->score = 0.0;
+	if (!filename || !*filename)
+		return 0;
+
+	slash = strrchr(filename, '/');
+	backslash = strrchr(filename, '\\');
+	leaf = filename;
+	if (slash && slash + 1 > leaf)
+		leaf = slash + 1;
+	if (backslash && backslash + 1 > leaf)
+		leaf = backslash + 1;
+
+	snprintf(base, sizeof(base), "%s", leaf);
+	if (strlen(base) > 5 && _stricmp(base + strlen(base) - 5, ".gguf") == 0)
+		base[strlen(base) - 5] = '\0';
+
+	/* Quantization suffix on the family name. */
+	if (rating_trim_suffix(base, "-f32")) {
+		speed_mult = 0.78;
+		quality_mult = 1.005;
+	} else if (rating_trim_suffix(base, "-f16")) {
+		speed_mult = 0.88;
+		quality_mult = 1.005;
+	} else if (rating_trim_suffix(base, "-q8_0")) {
+		speed_mult = 1.00;
+		quality_mult = 1.00;
+	} else if (rating_trim_suffix(base, "-q6_k")) {
+		speed_mult = 0.97;
+		quality_mult = 0.99;
+	} else if (rating_trim_suffix(base, "-q5_k")) {
+		speed_mult = 0.93;
+		quality_mult = 0.97;
+	} else if (rating_trim_suffix(base, "-q4_k")) {
+		speed_mult = 0.89;
+		quality_mult = 0.91;
+	} else if (rating_trim_suffix(base, "-packed")) {
+		speed_mult = 1.08;
+		quality_mult = 0.96;
+	}
+
+	/* Helper models are not captioning ASR models. */
+	if (rating_has_prefix(base, "silero-vad") || rating_has_prefix(base, "ultra-vad") ||
+	    rating_has_prefix(base, "redux-vad") ||
+	    rating_has_prefix(base, "nemotron-3-diarization"))
+		return 0;
+
+	for (i = 0; i < sizeof(rating_profiles) / sizeof(rating_profiles[0]); ++i) {
+		if (rating_has_prefix(base, rating_profiles[i].prefix)) {
+			double speed = rating_profiles[i].speed * speed_mult;
+			double quality = rating_profiles[i].quality * quality_mult;
+			if (speed > 10.0)
+				speed = 10.0;
+			if (quality > 10.0)
+				quality = 10.0;
+			out->speed = speed;
+			out->quality = quality;
+			out->score = sqrt(speed * quality);
+			return 1;
+		}
+	}
+	return 0;
 }
 
 unsigned long long pc_model_partial_size(const char *filename)

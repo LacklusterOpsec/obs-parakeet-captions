@@ -1,7 +1,16 @@
 # obs-parakeet-captions
 
-Native OBS plugin for live captions transcribed locally by
-[parakeet.cpp](https://github.com/mudler/parakeet.cpp).
+[![License: GPL v2](https://img.shields.io/badge/License-GPLv2-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/LacklusterOpsec/obs-parakeet-captions?sort=semver)](https://github.com/LacklusterOpsec/obs-parakeet-captions/releases)
+[![OBS Studio](https://img.shields.io/badge/OBS%20Studio-33.0.3-302E31?logo=obsstudio&logoColor=white)](https://obsproject.com/)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#requirements)
+[![CUDA](https://img.shields.io/badge/CUDA-12.9%20%7C%2013.5-76B900?logo=nvidia&logoColor=white)](#cuda-compatibility)
+
+Local, fully offline live captions for OBS Studio — transcribe any audio source
+in-process with NVIDIA Parakeet models, with no cloud dependency, no second
+process and no text-file bridge. Optional on-device speaker labels, model-based
+VAD, SRT export and a built-in model manager make it useful for streams,
+recordings and accessibility without sending audio anywhere.
 
 > **Status: working.** The filter transcribes in-process with
 > `parakeet.dll` (ABI 11), writes word-by-word captions to a text source, and
@@ -10,6 +19,49 @@ Native OBS plugin for live captions transcribed locally by
 >
 > **Tested on:** Windows 11 x64, OBS Studio 33.0.3, NVIDIA GeForce RTX 5060 Ti,
 > with both the CUDA 13.5.1 and CUDA 12.9.2 runtime variants.
+
+## Table of contents
+
+- [Install (release package)](#install-release-package)
+- [What it is](#what-it-is)
+- [Screenshots](#screenshots)
+- [Requirements](#requirements)
+- [Build from source (developers)](#build-from-source-developers)
+- [Models](#models)
+- [Speech detection (VAD)](#speech-detection-vad)
+- [Speaker labels](#speaker-labels)
+- [Subtitles (.srt)](#subtitles-srt)
+- [Packaging](#packaging)
+- [Settings pane](#settings-pane)
+- [Troubleshooting](#troubleshooting)
+- [OpenSpec](#openspec)
+- [Contributing](#contributing)
+- [License](#license)
+- [Layout](#layout)
+
+## Install (release package)
+
+**For users:** download a release zip, extract it into the OBS installation
+root, and restart OBS. You do **not** need Visual Studio, CMake, Python or the
+CUDA toolkit.
+
+1. Download one zip from [Releases](https://github.com/LacklusterOpsec/obs-parakeet-captions/releases):
+   - `obs-parakeet-captions-cuda13.5.zip` (~505 MB) — modern variant for Turing
+     (GTX 16 / RTX 20) and newer on driver R580+. Try this first on a current
+     NVIDIA system.
+   - `obs-parakeet-captions-cuda12.9.zip` (~704 MB) — wide variant for
+     Maxwell / Pascal / Volta through Blackwell on driver 528.33+.
+2. Close OBS. Extract the zip into the OBS installation root (default
+   `C:\Program Files\obs-studio`), merging/overwriting folders so
+   `obs-plugins\64bit\` and `data\obs-plugins\obs-parakeet-captions\` land in
+   the right place. Extracting into `Program Files` needs elevation.
+3. Start OBS. Add **Parakeet Captions** as a filter on any audio source, then
+   download a model with **Open model manager…** (or point **Model** at a local
+   `.gguf` file). Models are not bundled in the zip; nothing is downloaded until
+   you choose one. Both zips include `LICENSE`, `THIRD_PARTY_NOTICES.md` and
+   NVIDIA's CUDA EULA texts.
+
+Developers building locally: see [Build from source](#build-from-source-developers).
 
 ## What it is
 
@@ -30,26 +82,33 @@ Native OBS plugin for live captions transcribed locally by
 
 | Models and Speakers — Models | Models and Speakers — Speakers |
 | :---: | :---: |
-| <img src="docs/screenshots/model-manager-models.png" width="460" alt="Models tab filtered to realtime models"><br><sub><b>Models</b> — searchable catalogue with size, licence and local state.</sub> | <img src="docs/screenshots/model-manager-speakers.png" width="460" alt="Speakers tab"><br><sub><b>Speakers</b> — review, rename and merge enrolled voices.</sub> |
+| <img src="docs/screenshots/model-manager-models.png" width="460" alt="Models tab sorted by Speed / Quality"><br><sub><b>Models</b> — catalogue sorted by Speed / Quality, with size, licence and local state.</sub> | <img src="docs/screenshots/model-manager-speakers.png" width="460" alt="Speakers tab"><br><sub><b>Speakers</b> — review, rename and merge enrolled voices.</sub> |
 
 ## Requirements
 
-| What | Notes |
-| --- | --- |
-| Windows 10/11 x64 | verified on Windows 11 |
-| OBS Studio 33.0.3 | pinned; a different major needs a rebuild |
-| Visual Studio 2022 Build Tools | MSVC x64 + Windows SDK 10.0.26100 — **build only** |
-| CMake 3.28+ | the VS-bundled CMake works — **build only** |
-| CUDA Toolkit 12.9.x / 13.5.x | **build only**, for the corresponding runtime variant (`cuda12.9` / `cuda13.5`); the released packages ship the CUDA runtime DLLs |
-| NVIDIA driver | CUDA 13.x (R580+) for `cuda13.5`, or CUDA 12.x (Windows 528.33+) for `cuda12.9`; see [CUDA compatibility](#cuda-compatibility) |
-| A GGUF model | download it in **Open model manager…**, or point **Model** at a local file |
-| Optional: VAD model | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
-| Optional: diarization model | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker attribution |
-| Optional: speaker encoder | the bundle's `voice` component, or a standalone voice-detect GGUF — stable speaker identity |
+| What | Needed for | Notes |
+| --- | --- | --- |
+| Windows 10/11 x64 | use + build | verified on Windows 11 |
+| OBS Studio 33.0.3 | use + build | pinned; a different major needs a rebuild |
+| NVIDIA GPU | recommended for live captions | CUDA-capable card. A CPU fallback is built in and works without an NVIDIA GPU, but is much slower; see below |
+| NVIDIA driver | GPU use | CUDA 13.x (R580+) for `cuda13.5`, or CUDA 12.x (Windows 528.33+) for `cuda12.9`; see [CUDA compatibility](#cuda-compatibility) |
+| Visual Studio 2022 Build Tools | **build only** | MSVC x64 + Windows SDK 10.0.26100 |
+| CMake 3.28–3.30 | **build only** | the VS-bundled CMake works |
+| CUDA Toolkit 12.9.x / 13.5.x | **build only** | for the corresponding runtime variant (`cuda12.9` / `cuda13.5`); released packages ship the CUDA runtime DLLs |
+| A GGUF model | use | download it in **Open model manager…**, or point **Model** at a local file |
+| Optional: VAD model | use | `silero-vad-f16.gguf`, or the bundle's `vad` component — model-based speech detection |
+| Optional: diarization model | use | `nemotron-3-diarization-q8_0.gguf`, or the bundle's `diar` component — speaker attribution |
+| Optional: speaker encoder | use | the bundle's `voice` component, or a standalone voice-detect GGUF — stable speaker identity |
 
 The released package needs **no** CUDA toolkit, no Visual Studio, no Python and
 no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
 CUDA/OpenMP redistributables.
+
+**No NVIDIA GPU?** A CPU fallback is built in. Set `PARAKEET_DEVICE=cpu` before
+launching OBS to force it, or let the runtime fall back when no CUDA device is
+usable. The CPU path is compiled with `/arch:AVX2`, is much slower than CUDA,
+and is not the benchmarked live-caption path; if you try it, prefer a small
+model such as `realtime_eou_120m-v1-q8_0` or `tdt_ctc-110m-q8_0`.
 
 Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
 The properties pane stays native, while the **Models and Speakers** window is a
@@ -80,6 +139,9 @@ tree: `cublas64_<major>`, `cublasLt64_<major>`, `cudart64_<major>` (CUDA toolkit
 that is roughly **675 MB** (`cuda13.5`) or **970 MB** (`cuda12.9`) installed per
 variant, dominated by `cublasLt64_*.dll` (~441–638 MB), so the release
 packages are large by design.
+
+<details>
+<summary>CUDA architecture compatibility and runtime build details</summary>
 
 ### CUDA compatibility
 
@@ -133,6 +195,11 @@ each fatbin, builds the plugin, and optionally uploads
 GitHub-hosted 4-core Windows runner took over 3 hours for one 7-arch fatbin.
 The CPU path is compiled with `/arch:AVX2`.
 
+</details>
+
+<details>
+<summary>Realtime EOU benchmark and latency tuning</summary>
+
 ### Realtime EOU latency
 
 With the `realtime_eou_120m-v1` model on the CUDA backend, streaming runs many
@@ -157,6 +224,8 @@ should track wall-clock seconds. If captions feel late:
 - The streaming commit waits up to 1.2 s after an `<EOU>` for a trailing word,
   then commits rather than waiting for the next utterance.
 
+</details>
+
 `PARAKEET_SOURCE_DIR` points the build at a local checkout instead of fetching
 the pinned commit (offline builds):
 
@@ -165,7 +234,10 @@ pwsh -File native/fetch-runtime.ps1        # clone + pin + patch
 cmake --preset windows-x64 -DPARAKEET_SOURCE_DIR=C:/path/to/obs-parakeet-captions/.deps/parakeet-src
 ```
 
-## Build
+## Build from source (developers)
+
+Only needed for development or packaging; release users should use
+[Install (release package)](#install-release-package).
 
 The runtime and the plugin are separate CMake projects on purpose: OBS's
 MSVC-only compile options must not leak into CUDA, and the plugin build should
@@ -201,7 +273,7 @@ build_x64\rundir\RelWithDebInfo\            # DLL + locale, ready to copy
 The first configure fetches `.deps/` (obs-deps ~64 MB, obs-studio source ~18 MB)
 and compiles libobs once. Later builds only recompile the plugin.
 
-## Install into OBS
+### Install a local build into OBS (developers)
 
 Close OBS, then copy the plugin and its data folder into the OBS install (needs
 elevation). OBS resolves a module's data through
@@ -220,7 +292,7 @@ the log names the missing path.
 `build_x64\rundir\RelWithDebInfo` mirrors the tree the template expects, so it
 can also be copied over an OBS checkout wholesale for development.
 
-## Verify a build
+### Verify a build
 
 ```powershell
 # module entry points must be exported
@@ -250,8 +322,10 @@ The filter's properties open the **Models and Speakers** window, whose **Models*
 tab lists every model published in
 [`mudler/parakeet-cpp-gguf`](https://huggingface.co/mudler/parakeet-cpp-gguf)
 with its family, size, licence and local state, plus a filter box and **Refresh
-list**. Local `.gguf` files that are not in the catalogue stay listed when the
-catalogue is unavailable. Nothing is downloaded until you select a model and
+list**. The table opens sorted best-first by a heuristic **Speed / Quality**
+balance score (0–10; hover a row for its speed/quality split and the tooltip
+caveats), and every column header is clickable for sorting. Local `.gguf` files
+that are not in the catalogue stay listed when the catalogue is unavailable. Nothing is downloaded until you select a model and
 press **Download**; transfers resume from a `.part` file, show live bytes,
 percentage and a progress bar while the window is open, can be cancelled
 (leaving the partial file resumable), and verify the SHA-256 published by
@@ -428,14 +502,16 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
   with **Models** and **Speakers** tabs; closing it does not close the
   properties. Destroying the filter closes the window.
 - The **Models** tab has the catalogue table with columns **Model**, **Family**,
-  **Size**, **Licence** and **State**, a filter box and **Refresh list**; its
-  **Download**, **Cancel** and **Use selected model** buttons sit in one row and
-  enable according to the selected row (Download only for an absent catalogue
-  entry while idle, Cancel only while a transfer runs, Use only when the file is
-  on disk). It polls four times a second while visible, so progress and row
-  state update without pressing anything. **Speakers** holds rename and merge
-  and is the only place those actions live; the **Speaker labels** group keeps
-  only the label settings.
+  **Size**, **Speed / Quality**, **Licence** and **State**, a filter box and
+  **Refresh list**. It opens sorted best-first by the heuristic **Speed /
+  Quality** balance score; click any header to toggle ascending/descending
+  order. Its **Download**, **Cancel** and **Use selected model** buttons sit in
+  one row and enable according to the selected row (Download only for an absent
+  catalogue entry while idle, Cancel only while a transfer runs, Use only when
+  the file is on disk). It polls four times a second while visible, so progress
+  and row state update without pressing anything. **Speakers** holds rename and
+  merge and is the only place those actions live; the **Speaker labels** group
+  keeps only the label settings.
 
 ## Troubleshooting
 
@@ -452,7 +528,9 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
 
 ## OpenSpec
 
-Planning and progress live in `openspec/`:
+OpenSpec is the spec-driven planning tool used to record behaviour specs and
+in-progress changes; `openspec/config.yaml` holds the project constraints that
+OpenSpec workflows should follow.
 
 ```powershell
 openspec list                     # active changes and task progress
@@ -462,14 +540,23 @@ openspec validate <change> --strict
 
 Capabilities live under `openspec/specs/`: `bundled-runtime`,
 `caption-capture`, `caption-display`, `caption-transcription`,
-`model-catalog`, `settings-panel`, `speaker-labels`, `speech-vad` and the
-dialog capabilities added by `custom-model-manager`. Completed changes move to
+`model-catalog`, `model-manager-dialog`, `settings-panel`, `speaker-labels`,
+`speaker-manager-dialog` and `speech-vad`. Completed changes move to
 `openspec/changes/archive/`.
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for requirements, build/runtime/package
 steps, OBS smoke testing, CI notes and security reporting.
+
+## License
+
+The plugin source in this repository is licensed under the **GNU General Public
+License v2.0** — see [LICENSE](LICENSE). Third-party components bundled in the
+runtime and release packages are covered by their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the NVIDIA CUDA EULA texts
+under `licenses/`. The model download catalogue keeps each model's upstream
+license (summarised under [Models](#models)).
 
 ## Layout
 

@@ -44,8 +44,38 @@ extern "C" {
 
 namespace {
 
-enum ModelColumn { ColName = 0, ColFamily, ColSize, ColLicence, ColState, ColCount };
+enum ModelColumn { ColName = 0, ColFamily, ColSize, ColScore, ColLicence, ColState, ColCount };
 enum { MaxCatalogueRows = 256 };
+
+/* Table item with an optional numeric sort key; text columns compare
+ * case-insensitively. */
+class ModelTableItem : public QTableWidgetItem {
+public:
+	explicit ModelTableItem(const QString &text) : QTableWidgetItem(text) {}
+	ModelTableItem(const QString &text, double sort_key)
+		: QTableWidgetItem(text), sort_key_(sort_key), numeric_(true)
+	{
+	}
+	void setSortKey(double key)
+	{
+		sort_key_ = key;
+		numeric_ = true;
+	}
+	bool operator<(const QTableWidgetItem &other) const override
+	{
+		const auto *rhs = dynamic_cast<const ModelTableItem *>(&other);
+		if (numeric_ && rhs && rhs->numeric_) {
+			if (sort_key_ != rhs->sort_key_)
+				return sort_key_ < rhs->sort_key_;
+			return QString::compare(text(), other.text(), Qt::CaseInsensitive) < 0;
+		}
+		return QString::compare(text(), other.text(), Qt::CaseInsensitive) < 0;
+	}
+
+private:
+	double sort_key_ = 0.0;
+	bool numeric_ = false;
+};
 
 QString ui_text(const char *key)
 {
@@ -79,6 +109,23 @@ QString size_text(unsigned long long bytes)
 	return QString::number(bytes / (1024.0 * 1024.0), 'f', 0) + " MB";
 }
 
+ModelTableItem *make_score_item(const char *filename)
+{
+	pc_model_rating rating;
+	if (!pc_model_rate(filename, &rating)) {
+		auto *item = new ModelTableItem(ui_text("ModelScoreUnavailable"), -1.0);
+		item->setToolTip(ui_text("ModelScoreNoEstimate"));
+		return item;
+	}
+	auto *item = new ModelTableItem(QString::number(rating.score, 'f', 1), rating.score);
+	QString tip = ui_text("ModelScoreTooltip");
+	tip = tip.arg(QString::number(rating.speed, 'f', 1));
+	tip = tip.arg(QString::number(rating.quality, 'f', 1));
+	tip = tip.arg(QString::number(rating.score, 'f', 1));
+	item->setToolTip(tip);
+	return item;
+}
+
 QString state_text(const QString &name, const QString &downloading_for, int progress_pct,
 		   const QString &current_model)
 {
@@ -104,6 +151,30 @@ QString state_text(const QString &name, const QString &downloading_for, int prog
 	if (!current_model.isEmpty() && current_model == name)
 		text += ui_text("ModelStateInUseSuffix");
 	return text;
+}
+
+double state_rank(const QString &name, const QString &downloading_for, const QString &current_model)
+{
+	if (!downloading_for.isEmpty() && downloading_for == name)
+		return 3.0; /* downloading */
+	pc_local_state state = pc_model_local_brief(name.toUtf8().constData());
+	double rank = 1.0; /* not downloaded */
+	switch (state) {
+	case PC_LOCAL_PRESENT:
+		rank = 4.0;
+		break;
+	case PC_LOCAL_PARTIAL:
+		rank = 2.0;
+		break;
+	case PC_LOCAL_MISMATCH:
+		rank = 0.0;
+		break;
+	default:
+		break;
+	}
+	if (!current_model.isEmpty() && current_model == name)
+		rank = 5.0; /* downloaded and in use */
+	return rank;
 }
 
 QString basename_of(const char *path)
@@ -135,6 +206,9 @@ private:
 	void populate_models();
 	void update_catalogue_note();
 	void apply_filter(const QString &text);
+	void sort_models();
+	void on_header_clicked(int column);
+	void restore_model_selection(const QString &name);
 	void tick();
 	void update_models_state();
 	void update_applied();
@@ -168,6 +242,8 @@ private:
 	QPushButton *btn_refresh = nullptr;
 	QLabel *catalogue_note = nullptr;
 	QTableWidget *models = nullptr;
+	int sort_column = ColScore;
+	Qt::SortOrder sort_order = Qt::DescendingOrder;
 	QPushButton *btn_download = nullptr;
 	QPushButton *btn_cancel = nullptr;
 	QPushButton *btn_use = nullptr;
@@ -297,20 +373,28 @@ void ManagerDialog::build_models_tab(QWidget *page)
 
 	models = new QTableWidget(0, ColCount);
 	models->setHorizontalHeaderLabels({ui_text("ModelColumnModel"), ui_text("ModelColumnFamily"),
-					  ui_text("ModelColumnSize"), ui_text("ModelColumnLicence"),
-					  ui_text("ModelColumnState")});
+					  ui_text("ModelColumnSize"), ui_text("ModelColumnScore"),
+					  ui_text("ModelColumnLicence"), ui_text("ModelColumnState")});
 	models->setSelectionBehavior(QAbstractItemView::SelectRows);
 	models->setSelectionMode(QAbstractItemView::SingleSelection);
 	models->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	models->verticalHeader()->setVisible(false);
 	models->horizontalHeader()->setStretchLastSection(true);
-	models->setColumnWidth(ColName, 330);
-	models->setColumnWidth(ColFamily, 190);
-	models->setColumnWidth(ColSize, 90);
-	models->setColumnWidth(ColLicence, 210);
+	models->horizontalHeader()->setSectionsClickable(true);
+	models->horizontalHeader()->setSortIndicatorShown(true);
+	models->horizontalHeader()->setSortIndicator(sort_column, sort_order);
+	if (QTableWidgetItem *score_header = models->horizontalHeaderItem(ColScore))
+		score_header->setToolTip(ui_text("ModelScoreHeaderTip"));
+	models->setColumnWidth(ColName, 310);
+	models->setColumnWidth(ColFamily, 170);
+	models->setColumnWidth(ColSize, 85);
+	models->setColumnWidth(ColScore, 112);
+	models->setColumnWidth(ColLicence, 190);
 	layout->addWidget(models, 1);
 	connect(models, &QTableWidget::itemSelectionChanged, this,
 		[this]() { on_selection_changed(); });
+	connect(models->horizontalHeader(), &QHeaderView::sectionClicked, this,
+		[this](int column) { on_header_clicked(column); });
 
 	auto *row = new QHBoxLayout;
 	btn_download = new QPushButton(ui_text("ModelDownloadAction"));
@@ -388,17 +472,18 @@ void ManagerDialog::populate_models()
 		const QString path = QString::fromUtf8(entry.path);
 		int row = models->rowCount();
 		models->insertRow(row);
-		auto *name = new QTableWidgetItem(path);
+		auto *name = new ModelTableItem(path);
 		name->setData(Qt::UserRole, path);
 		name->setData(Qt::UserRole + 1, QString::fromUtf8(entry.sha256));
 		name->setData(Qt::UserRole + 2, QVariant::fromValue<qulonglong>(entry.size));
 		name->setData(Qt::UserRole + 3, true);
 		models->setItem(row, ColName, name);
-		models->setItem(row, ColFamily, new QTableWidgetItem(family_of(path)));
-		models->setItem(row, ColSize, new QTableWidgetItem(size_text(entry.size)));
+		models->setItem(row, ColFamily, new ModelTableItem(family_of(path)));
+		models->setItem(row, ColSize,
+				new ModelTableItem(size_text(entry.size), (double)entry.size));
+		models->setItem(row, ColScore, make_score_item(entry.path));
 		models->setItem(row, ColLicence,
-				new QTableWidgetItem(QString::fromUtf8(pc_model_licence(entry.path))));
-		models->setItem(row, ColState, new QTableWidgetItem);
+				new ModelTableItem(QString::fromUtf8(pc_model_licence(entry.path))));
 	}
 
 	/* Local files that are not in the catalogue stay visible. */
@@ -415,33 +500,71 @@ void ManagerDialog::populate_models()
 			continue;
 		int row = models->rowCount();
 		models->insertRow(row);
-		auto *item = new QTableWidgetItem(name);
+		auto *item = new ModelTableItem(name);
 		item->setData(Qt::UserRole, name);
 		item->setData(Qt::UserRole + 1, QString());
 		item->setData(Qt::UserRole + 2, QVariant::fromValue<qulonglong>(locals[i].size));
 		item->setData(Qt::UserRole + 3, false);
 		models->setItem(row, ColName, item);
-		models->setItem(row, ColFamily, new QTableWidgetItem(family_of(name)));
-		models->setItem(row, ColSize, new QTableWidgetItem(size_text(locals[i].size)));
+		models->setItem(row, ColFamily, new ModelTableItem(family_of(name)));
+		models->setItem(row, ColSize,
+				new ModelTableItem(size_text(locals[i].size), (double)locals[i].size));
+		models->setItem(row, ColScore, make_score_item(locals[i].name));
 		models->setItem(row, ColLicence,
-				new QTableWidgetItem(QString::fromUtf8(pc_model_licence(locals[i].name))));
-		models->setItem(row, ColState, new QTableWidgetItem);
+				new ModelTableItem(QString::fromUtf8(pc_model_licence(locals[i].name))));
 	}
 
 	catalogue_count_seen = count;
-	models->blockSignals(false);
-	apply_filter(filter_edit->text());
 	update_models_state();
+	if (sort_column >= 0 && sort_column < ColCount)
+		models->sortItems(sort_column, sort_order);
+	apply_filter(filter_edit->text());
+	models->blockSignals(false);
 	update_buttons();
+	restore_model_selection(keep);
+}
 
-	if (!keep.isEmpty()) {
-		for (int r = 0; r < models->rowCount(); ++r) {
-			if (models->item(r, ColName)->data(Qt::UserRole).toString() == keep) {
-				models->selectRow(r);
-				break;
-			}
+void ManagerDialog::restore_model_selection(const QString &name)
+{
+	if (name.isEmpty() || !models)
+		return;
+	for (int r = 0; r < models->rowCount(); ++r) {
+		QTableWidgetItem *item = models->item(r, ColName);
+		if (item && item->data(Qt::UserRole).toString() == name) {
+			models->selectRow(r);
+			return;
 		}
 	}
+}
+
+void ManagerDialog::sort_models()
+{
+	if (!models)
+		return;
+	const QString keep = selected_model();
+	models->blockSignals(true);
+	if (sort_column >= 0 && sort_column < ColCount)
+		models->sortItems(sort_column, sort_order);
+	apply_filter(filter_edit->text());
+	models->blockSignals(false);
+	restore_model_selection(keep);
+	update_buttons();
+}
+
+void ManagerDialog::on_header_clicked(int column)
+{
+	if (!models || column < 0 || column >= ColCount)
+		return;
+	if (sort_column == column) {
+		sort_order = sort_order == Qt::AscendingOrder ? Qt::DescendingOrder
+							      : Qt::AscendingOrder;
+	} else {
+		sort_column = column;
+		sort_order = (column == ColScore || column == ColSize) ? Qt::DescendingOrder
+								       : Qt::AscendingOrder;
+	}
+	models->horizontalHeader()->setSortIndicator(sort_column, sort_order);
+	sort_models();
 }
 
 void ManagerDialog::update_catalogue_note()
@@ -510,7 +633,9 @@ void ManagerDialog::apply_filter(const QString &text)
 			continue;
 		}
 		QString hay;
-		for (int c = 0; c < ColState; ++c) {
+		for (int c = 0; c < ColCount; ++c) {
+			if (c == ColState || c == ColScore)
+				continue;
 			QTableWidgetItem *it = models->item(r, c);
 			if (it)
 				hay += it->text() + " ";
@@ -540,11 +665,15 @@ void ManagerDialog::update_models_state()
 			continue;
 		const QString name = name_item->data(Qt::UserRole).toString();
 		const QString text = state_text(name, downloading_for, pct, current);
-		QTableWidgetItem *it = models->item(r, ColState);
-		if (!it)
-			models->setItem(r, ColState, new QTableWidgetItem(text));
-		else if (it->text() != text)
-			it->setText(text);
+		const double rank = state_rank(name, downloading_for, current);
+		auto *it = dynamic_cast<ModelTableItem *>(models->item(r, ColState));
+		if (!it) {
+			models->setItem(r, ColState, new ModelTableItem(text, rank));
+		} else {
+			it->setSortKey(rank);
+			if (it->text() != text)
+				it->setText(text);
+		}
 	}
 }
 

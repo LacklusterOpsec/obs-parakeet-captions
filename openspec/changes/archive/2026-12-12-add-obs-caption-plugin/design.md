@@ -6,8 +6,8 @@ See `proposal.md` for motivation. Current state that constrains the approach:
 
 - OBS 33.0.3 x64 is installed at `C:\Program Files\obs-studio`; it ships no
   headers or import libraries, so libobs must be obtained and built.
-- `parakeet.dll` (ABI 11) and models live in `C:\Models\parakeet.bin`; the
-  source tree is `C:\src\parakeet.cpp` at `01abde8`.
+- `parakeet.dll` (ABI 11) and models live in a local `C:\Models\parakeet` folder;
+  the source tree is `C:\src\parakeet.cpp` at `01abde8`.
 - The Python project already established behaviour worth preserving: 41 ms warm
   transcription of an 11.55 s clip, streaming with words after `<EOU>`, and the
   rule that a caption line is committed by timestamp boundary, not by the event.

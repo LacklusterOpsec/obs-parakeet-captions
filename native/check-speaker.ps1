@@ -12,8 +12,8 @@
     Clips may be WAV (converted with ffmpeg) or raw float32 at 16 kHz.
 
 .EXAMPLE
-    pwsh -File native/check-speaker.ps1 -Model C:\Models\parakeet.bin\parakeet-bundle-standard.gguf `
-        -ClipA voices\david.wav -ClipB voices\zira.wav
+    pwsh -File native/check-speaker.ps1 -Model C:\models\parakeet-bundle-standard.gguf `
+        -ClipA C:\clips\voice-a.wav -ClipB C:\clips\voice-b.wav
 #>
 [CmdletBinding()]
 param(

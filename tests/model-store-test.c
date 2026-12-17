@@ -70,6 +70,40 @@ int main(void)
 	expect_licence("parakeet-bundle-standard.gguf", "mixed, per component (see repository)");
 	expect_licence("mystery.gguf", "unknown");
 
+	{
+		pc_model_rating q8, f16, q4, v3, fast;
+		check("rating: realtime q8_0 rated",
+		      pc_model_rate("realtime_eou_120m-v1-q8_0.gguf", &q8) == 1);
+		check("rating: realtime f16 rated",
+		      pc_model_rate("realtime_eou_120m-v1-f16.gguf", &f16) == 1);
+		check("rating: realtime q8_0 faster than f16", q8.speed > f16.speed);
+		check("rating: realtime f16 slightly higher quality than q8_0",
+		      f16.quality > q8.quality);
+		check("rating: q4_k rated",
+		      pc_model_rate("tdt-0.6b-v3-q4_k.gguf", &q4) == 1);
+		check("rating: v3 rated",
+		      pc_model_rate("tdt-0.6b-v3-q8_0.gguf", &v3) == 1);
+		check("rating: q4_k lower quality than q8_0", q4.quality < v3.quality);
+		check("rating: 110m rated",
+		      pc_model_rate("tdt_ctc-110m-q8_0.gguf", &fast) == 1);
+		check("rating: v3 quality above 110m", v3.quality > fast.quality);
+		check("rating: v3 balance is a 0..10 score",
+		      v3.score >= 0.0 && v3.score <= 10.0);
+		check("rating: ultra rated",
+		      pc_model_rate("ultra-q8_0.gguf", &q8) == 1);
+		check("rating: redux-packed rated",
+		      pc_model_rate("redux-packed.gguf", &q8) == 1);
+		check("rating: bundle-standard rated",
+		      pc_model_rate("parakeet-bundle-standard.gguf", &q8) == 1);
+		check("rating: silero-vad is a helper", pc_model_rate("silero-vad-f16.gguf", &q8) == 0);
+		check("rating: diarization is a helper",
+		      pc_model_rate("nemotron-3-diarization-q8_0.gguf", &q8) == 0);
+		check("rating: redux-vad is a helper", pc_model_rate("redux-vad.gguf", &q8) == 0);
+		check("rating: ultra-vad is a helper",
+		      pc_model_rate("ultra-vad-q8_0.gguf", &q8) == 0);
+		check("rating: unknown has no estimate", pc_model_rate("mystery.gguf", &q8) == 0);
+	}
+
 	pc_model_path("state-test.gguf", path, sizeof(path));
 	snprintf(part, sizeof(part), "%s.part", path);
 	DeleteFileA(path);

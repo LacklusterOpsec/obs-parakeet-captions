@@ -125,7 +125,9 @@ target_link_libraries(parakeet-caption-model-store-tests PRIVATE shell32)
 add_test(NAME model-store COMMAND parakeet-caption-model-store-tests)
 set_tests_properties(model-store PROPERTIES
                      ENVIRONMENT "PC_MODELS_DIR=${CMAKE_BINARY_DIR}/models-test")
-add_custom_target(check-model-store COMMAND parakeet-caption-model-store-tests
+add_custom_target(check-model-store
+                  COMMAND ${CMAKE_COMMAND} -E env "PC_MODELS_DIR=${CMAKE_BINARY_DIR}/models-test"
+                          $<TARGET_FILE:parakeet-caption-model-store-tests>
                   DEPENDS parakeet-caption-model-store-tests)
 
 # The plugin uses the catalogue and the downloader from its properties pane.
