@@ -15,7 +15,7 @@ rules:
     - Call out compatibility impact on existing OBS settings, scenes, speaker bank, and SRT output.
   design:
     - Identify thread and locking ownership; keep filter_audio non-blocking and lock-free.
-    - Note pinned OBS/Qt/parakeet assumptions and any runtime variant or packaging effects (cuda12.9 vs cuda13.5).
+    - Note pinned OBS/Qt/parakeet assumptions and any runtime variant or packaging effects (cuda12.9, cuda13.5, vulkan).
   specs:
     - Describe observable behavior, failure modes, and recovery paths (missing runtime/model, offline catalogue, corrupted download, disabled labels).
     - Keep requirements aligned with existing capability names under openspec/specs/.
