@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Build one or more release zip packages for the plugin, one per CUDA runtime variant.
+    Build one or more release zip packages for the plugin, one per runtime variant.
 
 .DESCRIPTION
-    Produces a separate directory and zip per built runtime variant:
+    Produces a separate directory and zip per built runtime variant (CUDA or
+    Vulkan):
 
       dist\obs-parakeet-captions-<variant>.zip
       dist\obs-parakeet-captions-<variant>\obs-parakeet-captions\...
@@ -15,14 +16,16 @@
       data\obs-plugins\obs-parakeet-captions\locale\en-US.ini
       data\obs-plugins\obs-parakeet-captions\bin\*.dll
 
-    With no -RuntimeVariant, every built variant under native/runtime/build/
-    that has a complete bin\ directory is packaged. Each variant's CUDA
-    architecture list is checked with check-cuda-arch.ps1 before zipping.
+    With no -RuntimeVariant, every built runtime variant under native/runtime/build/
+    that has a complete bin\ directory is packaged. CUDA variants are verified
+    with check-cuda-arch.ps1 and the Vulkan variant with check-vulkan-runtime.ps1
+    before zipping.
 
 .EXAMPLE
     pwsh -File native/package.ps1
     pwsh -File native/package.ps1 -RuntimeVariant cuda13.5
-    pwsh -File native/package.ps1 -RuntimeVariant cuda12.9,cuda13.5 -SkipBuild
+    pwsh -File native/package.ps1 -RuntimeVariant vulkan
+    pwsh -File native/package.ps1 -RuntimeVariant cuda12.9,cuda13.5,vulkan -SkipBuild
 #>
 [CmdletBinding()]
 param(
@@ -60,8 +63,10 @@ if (-not $RuntimeVariant -or $RuntimeVariant.Count -eq 0) {
         $RuntimeVariant = @(
             Get-ChildItem $runtimeRoot -Directory |
                 Where-Object {
-                    (Test-Path (Join-Path $_.FullName "bin\parakeet.dll")) -and
-                    (Test-Path (Join-Path $_.FullName "bin\pkc_ggml-cuda.dll"))
+                    $bin = Join-Path $_.FullName "bin"
+                    (Test-Path (Join-Path $bin "parakeet.dll")) -and
+                    ((Test-Path (Join-Path $bin "pkc_ggml-cuda.dll")) -or
+                     (Test-Path (Join-Path $bin "pkc_ggml-vulkan.dll")))
                 } |
                 Sort-Object Name |
                 ForEach-Object { $_.Name }
@@ -78,14 +83,29 @@ $built = @()
 foreach ($variant in ($RuntimeVariant | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
     $variantBuild = Join-Path $runtimeRoot $variant
     $variantBin = Join-Path $variantBuild "bin"
-    if (-not (Test-Path (Join-Path $variantBin "parakeet.dll")) -or
-        -not (Test-Path (Join-Path $variantBin "pkc_ggml-cuda.dll"))) {
-        throw "runtime variant '$variant' is not built at $variantBin; run: pwsh -File native/build-runtime.ps1 -CudaVersion <version>"
+    $hasCuda = Test-Path (Join-Path $variantBin "pkc_ggml-cuda.dll")
+    $hasVulkan = Test-Path (Join-Path $variantBin "pkc_ggml-vulkan.dll")
+
+    if (-not (Test-Path (Join-Path $variantBin "parakeet.dll")) -or (-not $hasCuda -and -not $hasVulkan)) {
+        throw "runtime variant '$variant' is not built at $variantBin; run native/build-runtime.ps1 -CudaVersion <version> (or -Backend vulkan)"
+    }
+    if ($hasCuda -and $hasVulkan) {
+        throw "runtime variant '$variant' contains both CUDA and Vulkan backends; rebuild it cleanly"
+    }
+    if ($hasVulkan -and $variant -ne "vulkan") {
+        throw "runtime variant '$variant' has a Vulkan backend but is not named 'vulkan'; rebuild with -Backend vulkan"
     }
 
-    & (Join-Path $PSScriptRoot "check-cuda-arch.ps1") -Variant $variant
-    if ($LASTEXITCODE -ne 0) {
-        throw "CUDA architecture check failed for runtime variant '$variant'"
+    if ($hasCuda) {
+        & (Join-Path $PSScriptRoot "check-cuda-arch.ps1") -Variant $variant
+        if ($LASTEXITCODE -ne 0) {
+            throw "CUDA architecture check failed for runtime variant '$variant'"
+        }
+    } else {
+        & (Join-Path $PSScriptRoot "check-vulkan-runtime.ps1") -Variant $variant -BinDir $variantBin
+        if ($LASTEXITCODE -ne 0) {
+            throw "Vulkan runtime check failed for runtime variant '$variant'"
+        }
     }
 
     $stage = Join-Path $dist "obs-parakeet-captions-$variant"

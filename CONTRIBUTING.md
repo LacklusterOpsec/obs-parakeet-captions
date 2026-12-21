@@ -12,6 +12,9 @@ submitting changes.
 - CUDA Toolkit for runtime builds:
   - **13.5.x** for the modern runtime variant (`cuda13.5`)
   - **12.9.x** for the wide-compatibility runtime variant (`cuda12.9`)
+- Vulkan SDK (LunarG) for the optional Vulkan runtime variant (`vulkan`):
+  needs `glslc`, Vulkan headers and `vulkan-1.lib` under `VULKAN_SDK` or
+  `C:\VulkanSDK\<version>`
 - Optional for testing: OBS, a GGUF model, and `cuobjdump` (ships with the CUDA
   toolkit)
 
@@ -46,6 +49,7 @@ plugin's `ggml.dll`.
 pwsh -File native/fetch-runtime.ps1
 pwsh -File native/build-runtime.ps1 -CudaVersion 13.5 -Parallel 20   # build\cuda13.5
 pwsh -File native/build-runtime.ps1 -CudaVersion 12.9 -Parallel 20   # build\cuda12.9
+pwsh -File native/build-runtime.ps1 -Backend vulkan -Parallel 20     # build\vulkan
 ```
 
 Each variant lands in `native/runtime/build/<variant>/bin/`. The portable
@@ -54,6 +58,7 @@ architecture lists are selected per toolkit; verify a build with:
 ```powershell
 pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5
 pwsh -File native/check-cuda-arch.ps1 -Variant cuda12.9
+pwsh -File native/check-vulkan-runtime.ps1 -Variant vulkan
 ```
 
 `-CudaArchitectures native` produces a quick build for the local GPU only and is
@@ -70,13 +75,15 @@ With no arguments this packages every built runtime variant separately and
 verifies each fatbin first:
 
 ```
-dist\obs-parakeet-captions-cuda12.9.zip   # wide variant
-dist\obs-parakeet-captions-cuda13.5.zip   # modern variant
+dist\obs-parakeet-captions-cuda12.9.zip   # wide CUDA variant
+dist\obs-parakeet-captions-cuda13.5.zip   # modern CUDA variant
+dist\obs-parakeet-captions-vulkan.zip     # Vulkan variant (if built)
 ```
 
-Use `-RuntimeVariant cuda13.5` to package one variant. Do not merge the two
-variants into one folder: both contain `pkc_ggml-cuda.dll` and they depend on
-different CUDA runtime major versions.
+Use `-RuntimeVariant cuda13.5` or `-RuntimeVariant vulkan` to package one
+variant. Do not merge variants into one folder: each contains its own
+`pkc_ggml*.dll` backend, and the CUDA variants depend on different CUDA runtime
+major versions.
 
 ## Testing in OBS
 

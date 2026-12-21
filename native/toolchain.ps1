@@ -72,6 +72,32 @@ function Get-ParakeetCudaVersionString {
     return "unknown"
 }
 
+function Get-ParakeetVulkanSdk {
+    param([string]$Root = "")
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($Root) { $candidates.Add($Root) }
+    if ($env:VULKAN_SDK) { $candidates.Add($env:VULKAN_SDK.Trim()) }
+    $base = "C:\VulkanSDK"
+    if (Test-Path $base) {
+        Get-ChildItem $base -Directory | Sort-Object Name -Descending |
+            ForEach-Object { $candidates.Add($_.FullName) }
+    }
+    $glslc = Get-Command glslc.exe -ErrorAction SilentlyContinue
+    if ($glslc) {
+        $candidates.Add((Split-Path -Parent (Split-Path -Parent $glslc.Source)))
+    }
+
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if ((Test-Path (Join-Path $candidate "Bin\glslc.exe")) -and
+            (Test-Path (Join-Path $candidate "Include\vulkan\vulkan.h")) -and
+            (Test-Path (Join-Path $candidate "Lib\vulkan-1.lib"))) {
+            return $candidate
+        }
+    }
+    throw "Vulkan SDK not found (install the LunarG Vulkan SDK under C:\VulkanSDK or set VULKAN_SDK; glslc.exe, Include\vulkan\vulkan.h and Lib\vulkan-1.lib are required)."
+}
+
 function Resolve-ParakeetCudaRoot {
     param(
         [string]$Root = "",

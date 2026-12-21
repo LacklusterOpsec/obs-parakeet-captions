@@ -5,9 +5,10 @@
 [![OBS Studio](https://img.shields.io/badge/OBS%20Studio-33.0.3-302E31?logo=obsstudio&logoColor=white)](https://obsproject.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#requirements)
 [![CUDA](https://img.shields.io/badge/CUDA-12.9%20%7C%2013.5-76B900?logo=nvidia&logoColor=white)](#cuda-compatibility)
+[![Vulkan](https://img.shields.io/badge/Vulkan-supported-AC162C)](#cuda-compatibility)
 
 Local, fully offline live captions for OBS Studio — transcribe any audio source
-in-process with NVIDIA Parakeet models, with no cloud dependency, no second
+in-process with NVIDIA Parakeet models on CUDA or Vulkan, with no cloud dependency, no second
 process and no text-file bridge. Optional on-device speaker labels, model-based
 VAD, SRT export and a built-in model manager make it useful for streams,
 recordings and accessibility without sending audio anywhere.
@@ -46,11 +47,15 @@ root, and restart OBS. You do **not** need Visual Studio, CMake, Python or the
 CUDA toolkit.
 
 1. Download one zip from [Releases](https://github.com/LacklusterOpsec/obs-parakeet-captions/releases):
-   - `obs-parakeet-captions-cuda13.5.zip` (~505 MB) — modern variant for Turing
-     (GTX 16 / RTX 20) and newer on driver R580+. Try this first on a current
-     NVIDIA system.
-   - `obs-parakeet-captions-cuda12.9.zip` (~704 MB) — wide variant for
+   - `obs-parakeet-captions-cuda13.5.zip` (~505 MB) — modern CUDA variant for
+     Turing (GTX 16 / RTX 20) and newer on driver R580+. Try this first on a
+     current NVIDIA system.
+   - `obs-parakeet-captions-cuda12.9.zip` (~704 MB) — wide CUDA variant for
      Maxwell / Pascal / Volta through Blackwell on driver 528.33+.
+   - `obs-parakeet-captions-vulkan.zip` (~19 MB, ~74 MB installed) — Vulkan
+     variant for NVIDIA, AMD or Intel GPUs with a Vulkan 1.3-capable driver;
+     uses the system Vulkan loader (`vulkan-1.dll`) instead of shipping CUDA
+     DLLs.
 2. Close OBS. Extract the zip into the OBS installation root (default
    `C:\Program Files\obs-studio`), merging/overwriting folders so
    `obs-plugins\64bit\` and `data\obs-plugins\obs-parakeet-captions\` land in
@@ -90,8 +95,8 @@ Developers building locally: see [Build from source](#build-from-source-develope
 | --- | --- | --- |
 | Windows 10/11 x64 | use + build | verified on Windows 11 |
 | OBS Studio 33.0.3 | use + build | pinned; a different major needs a rebuild |
-| NVIDIA GPU | recommended for live captions | CUDA-capable card. A CPU fallback is built in and works without an NVIDIA GPU, but is much slower; see below |
-| NVIDIA driver | GPU use | CUDA 13.x (R580+) for `cuda13.5`, or CUDA 12.x (Windows 528.33+) for `cuda12.9`; see [CUDA compatibility](#cuda-compatibility) |
+| GPU | recommended for live captions | NVIDIA GPU for the CUDA variants, or any Vulkan-capable NVIDIA / AMD / Intel GPU for the Vulkan variant. A CPU fallback works without a GPU but is much slower; see below |
+| GPU driver | GPU use | CUDA 13.x (R580+) for `cuda13.5`, CUDA 12.x (Windows 528.33+) for `cuda12.9`, or a Vulkan 1.3-capable driver for `vulkan`; see [GPU compatibility](#cuda-compatibility) |
 | Visual Studio 2022 Build Tools | **build only** | MSVC x64 + Windows SDK 10.0.26100 |
 | CMake 3.28–3.30 | **build only** | the VS-bundled CMake works |
 | CUDA Toolkit 12.9.x / 13.5.x | **build only** | for the corresponding runtime variant (`cuda12.9` / `cuda13.5`); released packages ship the CUDA runtime DLLs |
@@ -101,8 +106,9 @@ Developers building locally: see [Build from source](#build-from-source-develope
 | Optional: speaker encoder | use | the bundle's `voice` component, or a standalone voice-detect GGUF — stable speaker identity |
 
 The released package needs **no** CUDA toolkit, no Visual Studio, no Python and
-no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and the
-CUDA/OpenMP redistributables.
+no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and its
+runtime dependencies (CUDA/OpenMP redistributables for CUDA zips; the Vulkan
+zip needs the system `vulkan-1.dll` loader from the GPU driver).
 
 **No NVIDIA GPU?** A CPU fallback is built in. Set `PARAKEET_DEVICE=cpu` before
 launching OBS to force it, or let the runtime fall back when no CUDA device is
@@ -127,8 +133,8 @@ parakeet.cpp is vendored and built from a pinned commit
 `pkc_ggml*.dll`, so their base names cannot collide with another OBS plugin
 shipping `ggml.dll` (obs-localvocal does). Each toolkit builds into its own
 variant directory, `native\runtime\build\<variant>\bin\` (`cuda12.9`,
-`cuda13.5`); the plugin's post-build copy takes the variant selected by
-`PKC_RUNTIME_VARIANT` (default `cuda13.5`) into
+`cuda13.5`, `vulkan`); the plugin's post-build copy takes the variant selected by
+`PKC_RUNTIME_VARIANT` (default `cuda13.5`; set `vulkan` for the Vulkan runtime) into
 `build_x64\rundir\<config>\obs-parakeet-captions\bin\`. The installed plugin uses
 that runtime by default — no `library_path` needed. Set `library_path` to
 override it with your own build.
@@ -141,7 +147,7 @@ variant, dominated by `cublasLt64_*.dll` (~441–638 MB), so the release
 packages are large by design.
 
 <details>
-<summary>CUDA architecture compatibility and runtime build details</summary>
+<summary>GPU backend compatibility (CUDA and Vulkan) and runtime build details</summary>
 
 ### CUDA compatibility
 
@@ -195,6 +201,18 @@ each fatbin, builds the plugin, and optionally uploads
 GitHub-hosted 4-core Windows runner took over 3 hours for one 7-arch fatbin.
 The CPU path is compiled with `/arch:AVX2`.
 
+### Vulkan compatibility
+
+The `vulkan` variant uses parakeet.cpp's Vulkan backend (`GGML_VULKAN` /
+`PARAKEET_GGML_VULKAN`) and needs a Vulkan 1.3-capable driver plus the system
+Vulkan loader (`vulkan-1.dll`). It works on NVIDIA, AMD and Intel GPUs; ops a
+Vulkan backend lacks fall back to CPU. It ships no CUDA runtime DLLs and is
+built against the LunarG Vulkan SDK (`glslc`, headers, `vulkan-1.lib`).
+`PARAKEET_DEVICE=Vulkan0` (or `Vulkan1`, etc.) selects a specific device; on a
+machine without Vulkan it falls back to the CPU backend. Upstream marks Vulkan
+as supported but not CI-exercised, so treat it as the compatibility variant
+rather than the primary tested path.
+
 </details>
 
 <details>
@@ -247,10 +265,11 @@ not depend on the runtime's generation state.
 # 1. source: clone the pinned commit, patch it for embedded use
 pwsh -File native/fetch-runtime.ps1
 
-# 2. runtime: parakeet.dll + pkc_ggml*.dll (first build compiles ggml + CUDA)
+# 2. runtime: parakeet.dll + pkc_ggml*.dll (first build compiles ggml + GPU backend)
 #    Build whichever toolkit variants are installed (repeat per toolkit):
 pwsh -File native/build-runtime.ps1 -CudaVersion 13.5 -Parallel 20   # -> build\cuda13.5
 pwsh -File native/build-runtime.ps1 -CudaVersion 12.9 -Parallel 20   # -> build\cuda12.9
+pwsh -File native/build-runtime.ps1 -Backend vulkan -Parallel 20     # -> build\vulkan (needs Vulkan SDK)
 
 # 3. plugin (select which runtime variant is copied into rundir for deployment)
 $cmake = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
@@ -315,6 +334,7 @@ Development checks (no OBS needed):
 | `pwsh -File native/check-download.ps1` | full download, resume, cancel+resume, corruption quarantine (needs network) |
 | `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
 | `pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5` | cubins/PTX in `pkc_ggml-cuda.dll` against the variant's portable architecture list (`cuda12.9` adds the pre-Turing virtual architectures and `121a-real`) |
+| `pwsh -File native/check-vulkan-runtime.ps1 -Variant vulkan` | checks the Vulkan runtime has `parakeet.dll` + `pkc_ggml-vulkan.dll`, no CUDA DLLs, and a system Vulkan loader |
 
 ## Models
 
@@ -463,16 +483,17 @@ dist\obs-parakeet-captions-cuda12.9.zip   # wide: Maxwell/Pascal/Volta through B
                                           # ~704 MB zip, ~970 MB installed
 dist\obs-parakeet-captions-cuda13.5.zip   # modern: Turing through Blackwell, CUDA 13.5
                                           # ~505 MB zip, ~675 MB installed
+dist\obs-parakeet-captions-vulkan.zip     # Vulkan backend for NVIDIA/AMD/Intel
+                                          # ~19 MB zip, ~74 MB installed
 ```
 
 Each zip contains the plugin, the locale data, and that variant's complete
 runtime under `data\obs-plugins\obs-parakeet-captions\bin\` (dominated by
-`cublasLt64_*.dll`), plus `LICENSE`, `THIRD_PARTY_NOTICES.md` and the NVIDIA
-CUDA EULA texts under `licenses\` at the zip root. Extract the package you need
-into the OBS installation root; no models are included. The two variants cannot
-be merged into one folder
-because both ship `pkc_ggml-cuda.dll` with the same name and depend on
-different CUDA runtime major versions.
+`cublasLt64_*.dll` for CUDA; `pkc_ggml-vulkan.dll` for Vulkan), plus `LICENSE`,
+`THIRD_PARTY_NOTICES.md` and the NVIDIA CUDA EULA texts under `licenses\` at the
+zip root. Extract the package you need into the OBS installation root; no models
+are included. Variants cannot be merged into one folder because each provides
+its own `pkc_ggml*.dll` backend under the same runtime DLL base names.
 
 ## Settings pane
 
@@ -519,7 +540,7 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `could not load '<path>' (error 126)` | A dependency of the runtime DLL is missing — usually `cublas64_13.dll`, `cublasLt64_13.dll`, `cudart64_13.dll` or `vcomp140.dll`, which live beside it in `…\obs-parakeet-captions\bin\`. | Reinstall the package so `bin\` is complete, or run `dumpbin /dependents` on `parakeet.dll`. |
+| `could not load '<path>' (error 126)` | A dependency of the runtime DLL is missing — usually `cublas64_13.dll`, `cublasLt64_13.dll`, `cudart64_13.dll` or `vcomp140.dll` for CUDA, or the system Vulkan loader (`vulkan-1.dll`) for the Vulkan variant. | Reinstall the package so `bin\` is complete, or install/repair the GPU driver; run `dumpbin /dependents` on `parakeet.dll` and `pkc_ggml*.dll`. |
 | `error 127` in a build from before the rename | Another plugin already loaded a bare `ggml.dll` (obs-localvocal ships one) and Windows resolved imports by base name. | Use the current build: its runtime imports `pkc_ggml*.dll`, so both plugins can be loaded at once. |
 | Model list is empty or says the catalogue could not be fetched | The firewall or proxy blocked the Hugging Face API, or the machine is offline. | Allow OBS through the firewall and press **Refresh list**; downloaded models still work through the **Model** path. |
 | Download ends with `digest mismatch` | The bytes on disk did not match the published SHA-256 (partial file from an older transfer, or a proxy that rewrites content). | The file is quarantined as `.bad`; delete it and download again. |

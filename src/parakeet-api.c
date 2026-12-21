@@ -121,8 +121,8 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 	normalize_slashes(wide);
 
 	/* LOAD_WITH_ALTERED_SEARCH_PATH resolves the DLL's own neighbours
-	 * (ggml*.dll, CUDA runtime) before the normal search order. It cannot be
-	 * combined with the LOAD_LIBRARY_SEARCH_* flags. */
+	 * (pkc_ggml*.dll, CUDA runtime when used) before the normal search order.
+	 * It cannot be combined with the LOAD_LIBRARY_SEARCH_* flags. */
 	pk->lib = LoadLibraryExW(wide, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if (!pk->lib) {
 		DWORD last = GetLastError();
@@ -139,7 +139,9 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 			set_err(err, err_len,
 				"could not load '%s' (error 126): a dependency is missing. "
 				"Check `dumpbin /dependents` on parakeet.dll and its pkc_ggml* "
-				"neighbours; the CUDA runtime and vcomp140 must sit beside them.",
+				"neighbours; the CUDA runtime and vcomp140 must sit beside them "
+				"for CUDA variants, and the Vulkan variant needs the system "
+				"Vulkan loader (vulkan-1.dll).",
 				library_path);
 		} else {
 			set_err(err, err_len, "could not load '%s' (error %lu)", library_path, last);

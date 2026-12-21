@@ -124,6 +124,14 @@ dual-licensed under the Unlicense (public domain) or MIT No Attribution
 (MIT-0). See the license statement at the end of `dr_wav.h` in the pinned
 parakeet.cpp source.
 
+## Vulkan backend (Vulkan variant only)
+
+The `vulkan` runtime variant (`pkc_ggml-vulkan.dll`) is built with ggml's
+Vulkan backend against the Khronos Vulkan headers and import library from the
+LunarG Vulkan SDK. It loads the system-installed Vulkan loader
+(`vulkan-1.dll`), which is not bundled in this package. Vulkan is a trademark
+of the Khronos Group Inc.
+
 ## NVIDIA CUDA Toolkit libraries
 
 The packages include unmodified NVIDIA redistributable runtime files:

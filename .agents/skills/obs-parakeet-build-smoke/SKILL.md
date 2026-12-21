@@ -1,6 +1,6 @@
 ---
 name: obs-parakeet-build-smoke
-description: Build, test, package and OBS-smoke-test the obs-parakeet-captions Windows plugin and its CUDA runtime variants. Use when asked to build or rebuild the plugin/runtime, run host checks, package CUDA 12.9/13.5 zips, install a build into OBS, or verify UI/worker/model/speaker changes in OBS Studio.
+description: Build, test, package and OBS-smoke-test the obs-parakeet-captions Windows plugin and its CUDA/Vulkan runtime variants. Use when asked to build or rebuild the plugin/runtime, run host checks, package CUDA 12.9/13.5 or Vulkan zips, install a build into OBS, or verify UI/worker/model/speaker changes in OBS Studio.
 ---
 
 # obs-parakeet-captions build / package / OBS smoke
@@ -25,8 +25,8 @@ Get-ChildItem native\runtime\build -Directory -ErrorAction SilentlyContinue | Se
 
 - Plugin preset: `windows-x64` (`CMakePresets.json`), output `build_x64\RelWithDebInfo\obs-parakeet-captions.dll`.
 - Deployed tree: `build_x64\rundir\RelWithDebInfo\obs-parakeet-captions\` (`locale\` + `bin\` runtime).
-- Built runtime variants live under `native\runtime\build\cuda12.9\bin\` and/or `native\runtime\build\cuda13.5\bin\`.
-- `native\toolchain.ps1` resolves VS/CMake/CUDA; use its `Get-ParakeetCMake` or the CMake path from `CONTRIBUTING.md`.
+- Built runtime variants live under `native\runtime\build\<variant>\bin\` (`cuda12.9`, `cuda13.5`, `vulkan`).
+- `native\toolchain.ps1` resolves VS/CMake/CUDA/Vulkan SDK; use its `Get-ParakeetCMake` or the CMake path from `CONTRIBUTING.md`.
 
 ## 2. Build the plugin
 
@@ -56,6 +56,7 @@ Run from the repo after building (usually `check-api` and `check-audio` at minim
 | `check-catalog` | network | Hugging Face catalogue fetch/parse |
 | `native/check-download.ps1` | network | full download, resume, cancel, corruption quarantine (uses scratch dir) |
 | `native/check-cuda-arch.ps1 -Variant cuda13.5` / `cuda12.9` | built runtime + `cuobjdump` | cubins/PTX against portable architecture list |
+| `native/check-vulkan-runtime.ps1 -Variant vulkan` | built runtime | Vulkan runtime completeness (parakeet + `pkc_ggml-vulkan`, no CUDA DLLs, loader present) |
 | `native/check-speaker.ps1 -Model <gguf> -ClipA <wav> -ClipB <wav>` | model + clips | encoder fingerprint/separation |
 | `native/check-attrib.ps1 -Lib <dll> -Bundle <gguf> -Clip <wav>` | bundle + clip | VAD, diarization, attributed streaming |
 
@@ -67,8 +68,10 @@ Run from the repo after building (usually `check-api` and `check-audio` at minim
 pwsh -File native/fetch-runtime.ps1
 pwsh -File native/build-runtime.ps1 -CudaVersion 13.5 -Parallel 20   # -> native\runtime\build\cuda13.5
 pwsh -File native/build-runtime.ps1 -CudaVersion 12.9 -Parallel 20   # -> native\runtime\build\cuda12.9
+pwsh -File native/build-runtime.ps1 -Backend vulkan -Parallel 20     # -> native\runtime\build\vulkan (needs Vulkan SDK)
 pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5
 pwsh -File native/check-cuda-arch.ps1 -Variant cuda12.9
+pwsh -File native/check-vulkan-runtime.ps1 -Variant vulkan
 ```
 
 Portable defaults are selected by toolkit: `cuda13.5` targets `75-virtual,80-virtual,86-real,89-real,90-virtual,120a-real,121a-real`; `cuda12.9` adds pre-Turing PTX (`50,61,70-virtual`) and `121a-real`. Rebuild if a variant is missing or `check-cuda-arch` fails.
