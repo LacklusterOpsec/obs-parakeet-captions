@@ -343,6 +343,7 @@ Development checks (no OBS needed):
 | `pwsh -File native/check-attrib.ps1` | VAD events, diarization, speaker-attributed streaming (needs the models; see `-Lib/-Bundle/-Clip`) |
 | `pwsh -File native/check-cuda-arch.ps1 -Variant cuda13.5` | cubins/PTX in `pkc_ggml-cuda.dll` against the variant's portable architecture list (`cuda12.9` adds the pre-Turing virtual architectures and `121a-real`) |
 | `pwsh -File native/check-vulkan-runtime.ps1 -Variant vulkan` | checks the Vulkan runtime has `parakeet.dll` + `pkc_ggml-vulkan.dll`, no CUDA DLLs, and a system Vulkan loader |
+| `pwsh -File native/check-device-runtime.ps1 -Variant vulkan` | checks the runtime device API: enumerates GPUs + CPU, rejects an invalid device, and with `-Model`/`-Wav` transcribes on each selected device (`-Devices Vulkan0,Vulkan1,cpu`) |
 
 ## Models
 
@@ -520,11 +521,12 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
   the loaded runtime reports (`CUDA0 — …` for CUDA; `Vulkan0 — …`,
   `Vulkan1 — …` for Vulkan), and **CPU (slow fallback, not for live captions)**
   last. The **Active device** row shows the device the worker actually loaded
-  (for example `Active device: CUDA0`). Changing the dropdown restarts this
-  filter's worker on the new device when no other Parakeet filter is active; if
-  another Parakeet filter is using the runtime, restart OBS to apply the saved
-  choice. Selecting CPU turns both the hint and Active device row into a
-  warning that the CPU fallback is not fast enough for live captions.
+  (for example `Active device: CUDA0`) and updates by itself when an open pane
+  finishes a worker restart. Changing the dropdown restarts this filter's
+  worker on the new device when no other Parakeet filter is active; if another
+  Parakeet filter is using the runtime, restart OBS to apply the saved choice.
+  Selecting CPU turns both the hint and Active device row into a warning that
+  the CPU fallback is not fast enough for live captions.
 - **Status** is four labelled rows: `Capture:` (● Active (source) / ○
   Inactive), `Mode:` (streaming (EOU), speaker-attributed streaming, or
   segmented with + VAD / + labels), `Status:` (the worker's state) and

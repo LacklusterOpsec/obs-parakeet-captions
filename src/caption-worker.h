@@ -18,6 +18,10 @@ typedef struct {
 	const char *speaker_path; /* explicit speaker encoder, or NULL/"" for the bundle */
 	const char *device;      /* "", "cpu", or runtime device name (CUDA0/Vulkan1) */
 	int allow_device_reset;  /* nonzero only when no other worker uses the runtime */
+	/* Optional: called on the worker thread once the model/device is loaded
+	 * (or load fails) so an open properties pane can re-query its rows. */
+	void (*notify)(void *user);
+	void *notify_user;
 	int lines;
 	int max_segment_seconds;
 	double srt_offset_s;

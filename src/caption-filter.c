@@ -126,6 +126,14 @@ static const char *filter_resolve_library(struct caption_filter *f)
 	return f->default_lib;
 }
 
+static void filter_notify_properties(void *user)
+{
+	const struct caption_filter *f = user;
+
+	if (f && f->source)
+		obs_source_update_properties(f->source);
+}
+
 static void filter_start_worker(struct caption_filter *f)
 {
 	const char *text_name;
@@ -152,6 +160,8 @@ static void filter_start_worker(struct caption_filter *f)
 		config.model_path = f->model_path;
 		config.device = f->device;
 		config.allow_device_reset = pc_worker_active_count() == 0 ? 1 : 0;
+		config.notify = filter_notify_properties;
+		config.notify_user = f;
 		config.language = f->language;
 		config.text_name = text_name;
 		config.srt_path = f->srt_path;

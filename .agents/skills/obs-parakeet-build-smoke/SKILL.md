@@ -57,6 +57,7 @@ Run from the repo after building (usually `check-api` and `check-audio` at minim
 | `native/check-download.ps1` | network | full download, resume, cancel, corruption quarantine (uses scratch dir) |
 | `native/check-cuda-arch.ps1 -Variant cuda13.5` / `cuda12.9` | built runtime + `cuobjdump` | cubins/PTX against portable architecture list |
 | `native/check-vulkan-runtime.ps1 -Variant vulkan` | built runtime | Vulkan runtime completeness (parakeet + `pkc_ggml-vulkan`, no CUDA DLLs, loader present) |
+| `native/check-device-runtime.ps1 -Variant vulkan` | built runtime (+ model/wav for transcription) | runtime device API: lists GPUs/CPU, rejects invalid device, optionally transcribes on each `-Devices` entry and checks active device |
 | `native/check-speaker.ps1 -Model <gguf> -ClipA <wav> -ClipB <wav>` | model + clips | encoder fingerprint/separation |
 | `native/check-attrib.ps1 -Lib <dll> -Bundle <gguf> -Clip <wav>` | bundle + clip | VAD, diarization, attributed streaming |
 
@@ -105,7 +106,7 @@ Use the real OBS UI; keep test scenes clean and screenshot-safe (no local userna
 - [ ] OBS starts; log says `obs-parakeet-captions loaded`; plugin/filter appears on an audio source.
 - [ ] Filter properties show groups **Model / Captioning / Speaker labels / Subtitles / Model manager / Status**; native pane has summary + **Open model manager…**, not a native model list or speaker rename/merge controls.
 - [ ] Status rows read correctly: `Capture: ● Active (<source>)`/`○ Inactive`, `Mode: streaming (EOU)` (or attributed/segmented), worker status, `Download:` state. Speaker-label inputs are disabled until **Speaker labels** is ticked.
-- [ ] Compute device dropdown lists `Auto (first GPU)`, runtime GPUs (`CUDA0` / `Vulkan0`, `Vulkan1`, …), then `CPU (slow fallback, not for live captions)`; `Active device:` names the loaded device; CPU shows the warning hint + active-row warning; Auto/GPU selection restarts the worker and updates `device=…` in the OBS log. When another Parakeet filter is active, device changes defer to the next OBS start.
+- [ ] Compute device dropdown lists `Auto (first GPU)`, runtime GPUs (`CUDA0` / `Vulkan0`, `Vulkan1`, …), then `CPU (slow fallback, not for live captions)`; `Active device:` names the loaded device and refreshes automatically when an open pane's worker restarts; CPU shows the warning hint + active-row warning; Auto/GPU selection restarts the worker and updates `device=…` in the OBS log. When another Parakeet filter is active, device changes defer to the next OBS start.
 - [ ] **Models** tab: opens, filter box narrows/restores rows, columns/state show downloaded/in use/partial/missing, Download/Cancel/Use enable correctly for selected row.
 - [ ] Real transfer (when testing downloads): progress updates live; Cancel leaves a resumable `.part`; resuming continues; **Use selected model** applies and restarts the worker; corrupt digest quarantines `.bad`.
 - [ ] **Speakers** tab: refreshes while open; double-click rename + Enter applies to later captions; select two rows + **Merge selected into the upper one** keeps upper name/sample count; old captions/SRT unchanged.

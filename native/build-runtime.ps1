@@ -119,9 +119,36 @@ if ($Reconfigure -and (Test-Path $build)) {
 # projects and compiles files serially inside each one (nvcc especially), so a
 # 20-core machine sits at one core. Ninja runs the per-file compile rules in
 # parallel.
+#
+# The child cmd.exe gets a small, build-only PATH. A user PowerShell profile
+# can leave PATH many kilobytes long; vcvars64.bat then appends the Visual
+# Studio paths and exceeds cmd.exe's 8191-character variable limit with
+# "The input line is too long", before any compiler runs.
+$childPath = New-Object System.Collections.Generic.List[string]
+foreach ($dir in @(
+    "$env:SystemRoot\System32",
+    "$env:SystemRoot",
+    "$env:SystemRoot\System32\wbem",
+    "$env:SystemRoot\System32\WindowsPowerShell\v1.0",
+    "C:\Program Files\Git\bin",
+    "C:\Program Files\Git\cmd",
+    (Split-Path -Parent $cmake)
+)) {
+    if ($dir -and (Test-Path $dir)) { $childPath.Add($dir) }
+}
+foreach ($tool in @("ninja.exe", "sh.exe", "ccache.exe", "sccache.exe")) {
+    $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { $childPath.Add((Split-Path -Parent $cmd.Source)) }
+}
+$childPathText = ($childPath | Select-Object -Unique) -join ";"
+if ($childPathText.Length -gt 2000) {
+    throw "build PATH is unexpectedly long ($($childPathText.Length) chars): $childPathText"
+}
+
 $cmdFile = Join-Path $env:TEMP "pk-runtime-build-$Variant.cmd"
 $lines = @(
     "@echo off",
+    "set `"PATH=$childPathText`"",
     "call `"$vcvars`" >nul || exit /b 1"
 )
 if ($Backend -eq "cuda") {

@@ -56,6 +56,8 @@ struct pc_worker {
 	char device[48];
 	char active_device[48];
 	int allow_device_reset;
+	void (*notify)(void *user);
+	void *notify_user;
 	char text_name[160];
 	char status[256];
 	char srt_path[512];
@@ -921,6 +923,12 @@ static void streaming_flush(pc_worker *w)
 	publish(w);
 }
 
+static void notify_pane(pc_worker *w)
+{
+	if (w->notify)
+		w->notify(w->notify_user);
+}
+
 static DWORD WINAPI worker_main(LPVOID param)
 {
 	pc_worker *w = param;
@@ -934,6 +942,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 				  w->allow_device_reset, w->status, sizeof(w->status));
 	if (!w->pk) {
 		PC_LOG_INFO("worker: %s", w->status);
+		notify_pane(w);
 		return 0;
 	}
 
@@ -995,6 +1004,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 	w->resampler = audio_resampler_create(&dst, &src);
 	if (!w->resampler) {
 		set_status(w, "could not create the 16 kHz resampler");
+		notify_pane(w);
 		return 0;
 	}
 
@@ -1009,6 +1019,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 	w->segment = malloc(SEGMENT_MAX * sizeof(float));
 	if (!w->in_buf || !w->segment) {
 		set_status(w, "out of memory");
+		notify_pane(w);
 		return 0;
 	}
 	(void)max_out;
@@ -1020,6 +1031,9 @@ static DWORD WINAPI worker_main(LPVOID param)
 	else
 		snprintf(w->mode, sizeof(w->mode), "segmented%s%s", w->vad ? " + VAD" : "",
 			 (w->labels_enabled && w->diar) ? " + labels" : "");
+
+	/* Let an open properties pane pick up the actual loaded device and mode. */
+	notify_pane(w);
 
 	while (!InterlockedCompareExchange(&w->stop, 0, 0)) {
 		uint32_t got;
@@ -1264,6 +1278,8 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	snprintf(w->language, sizeof(w->language), "%s", config->language ? config->language : "");
 	snprintf(w->device, sizeof(w->device), "%s", config->device ? config->device : "");
 	w->allow_device_reset = config->allow_device_reset;
+	w->notify = config->notify;
+	w->notify_user = config->notify_user;
 	snprintf(w->text_name, sizeof(w->text_name), "%s",
 		 config->text_name ? config->text_name : "");
 	snprintf(w->srt_path, sizeof(w->srt_path), "%s", config->srt_path ? config->srt_path : "");

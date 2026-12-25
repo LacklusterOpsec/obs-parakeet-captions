@@ -102,7 +102,8 @@ behavior, smoke-test in OBS:
    `Vulkan1`, …), and `CPU (slow fallback, not for live captions)` last; the
    **Active device** row names the device actually loaded. Selecting CPU turns
    the hint and Active device row into warnings; selecting Auto or a GPU
-   restarts the worker and updates the log `device=…` line.
+   restarts the worker and updates both the log `device=…` line and the open
+   pane's Active device row without reopening the pane.
 4. In the dialog:
    - Models tab opens, the filter box narrows/restores rows, row states show
      downloaded / in use / partial / missing, and Download/Cancel/Use follow the
