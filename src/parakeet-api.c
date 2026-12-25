@@ -22,11 +22,17 @@ typedef void *(*stream_begin_fn)(void *, const char *);
 typedef char *(*stream_feed_fn)(void *, const float *, int);
 typedef char *(*stream_finalize_fn)(void *);
 typedef void (*stream_free_fn)(void *);
+typedef int (*set_device_fn)(const char *);
+typedef const char *(*device_error_fn)(void);
+typedef const char *(*active_device_fn)(void);
+typedef int (*device_count_fn)(void);
+typedef const char *(*device_index_str_fn)(int);
 
 struct pc_parakeet {
 	HMODULE lib;
 	void *ctx;
 	int abi;
+	char active_device[48];
 	last_error_fn last_error;
 	free_fn free_ctx;
 	transcribe_lang_fn transcribe_lang;
@@ -91,8 +97,9 @@ static void add_library_dir(const char *library_path)
 	AddDllDirectory(wide);
 }
 
-pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const char *component,
-			char *err, size_t err_len)
+static pc_parakeet *open_impl(const char *library_path, const char *model_path,
+			      const char *component, const char *device, int allow_reset,
+			      char *err, size_t err_len)
 {
 	pc_parakeet *pk;
 	load_fn load;
@@ -150,6 +157,34 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 		return NULL;
 	}
 
+	/* Select the device before any model/context exists. The runtime API
+	 * resets its process-global backend; the caller only passes
+	 * allow_reset=1 when no other worker/model from this runtime is alive. */
+	if (allow_reset) {
+		set_device_fn set_device = (set_device_fn)lookup(pk->lib,
+								 "parakeet_capi_set_device");
+		const char *want = device ? device : "";
+		if (set_device) {
+			if (!set_device(want)) {
+				device_error_fn dev_err =
+					(device_error_fn)lookup(pk->lib,
+								"parakeet_capi_device_error");
+				const char *reason = dev_err ? dev_err() : NULL;
+				set_err(err, err_len, "could not select device '%s': %s", want,
+					(reason && *reason) ? reason : "unknown error");
+				FreeLibrary(pk->lib);
+				free(pk);
+				return NULL;
+			}
+		} else {
+			/* Runtime predating the device API: works only before its
+			 * backend is first created. */
+			_putenv_s("PARAKEET_DEVICE", want);
+		}
+	}
+	/* If allow_reset is 0, another worker is using the runtime; leave the
+	 * current device alone. Restarting OBS applies the saved setting later. */
+
 	load = (load_fn)lookup(pk->lib, "parakeet_capi_load");
 	load_component = (load_component_fn)lookup(pk->lib, "parakeet_capi_load_component");
 	load_error = (load_error_fn)lookup(pk->lib, "parakeet_capi_load_error");
@@ -187,7 +222,82 @@ pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const 
 		return NULL;
 	}
 
+	{
+		active_device_fn active = (active_device_fn)lookup(pk->lib,
+								   "parakeet_capi_active_device");
+		if (active) {
+			const char *name = active();
+			snprintf(pk->active_device, sizeof(pk->active_device), "%s",
+				 name ? name : "");
+		}
+	}
 	return pk;
+}
+
+pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const char *component,
+			char *err, size_t err_len)
+{
+	return open_impl(library_path, model_path, component, NULL, 0, err, err_len);
+}
+
+pc_parakeet *pc_pk_open_device(const char *library_path, const char *model_path,
+			       const char *component, const char *device, int allow_reset,
+			       char *err, size_t err_len)
+{
+	return open_impl(library_path, model_path, component, device, allow_reset, err, err_len);
+}
+
+const char *pc_pk_active_device(const pc_parakeet *pk)
+{
+	return (pk && pk->active_device[0]) ? pk->active_device : "?";
+}
+
+int pc_pk_devices(const char *library_path, pc_pk_device *out, int max_devices)
+{
+	wchar_t wide[MAX_PATH];
+	HMODULE lib;
+	device_count_fn count_devices;
+	device_index_str_fn device_name;
+	device_index_str_fn device_description;
+	device_index_str_fn device_type;
+	int count, n, i;
+
+	if (!library_path || !*library_path || !out || max_devices <= 0)
+		return 0;
+
+	add_library_dir(library_path);
+	if (MultiByteToWideChar(CP_UTF8, 0, library_path, -1, wide, MAX_PATH) == 0)
+		return 0;
+	normalize_slashes(wide);
+	lib = LoadLibraryExW(wide, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+	if (!lib)
+		return 0;
+
+	count_devices = (device_count_fn)lookup(lib, "parakeet_capi_device_count");
+	device_name = (device_index_str_fn)lookup(lib, "parakeet_capi_device_name");
+	device_description =
+		(device_index_str_fn)lookup(lib, "parakeet_capi_device_description");
+	device_type = (device_index_str_fn)lookup(lib, "parakeet_capi_device_type");
+	if (!count_devices || !device_name || !device_description || !device_type) {
+		FreeLibrary(lib);
+		return 0;
+	}
+
+	count = count_devices();
+	n = 0;
+	for (i = 0; i < count && n < max_devices; ++i) {
+		const char *name = device_name(i);
+		const char *desc = device_description(i);
+		const char *type = device_type(i);
+		if (!name || !*name)
+			continue;
+		snprintf(out[n].name, sizeof(out[n].name), "%s", name);
+		snprintf(out[n].description, sizeof(out[n].description), "%s", desc ? desc : "");
+		snprintf(out[n].type, sizeof(out[n].type), "%s", type ? type : "");
+		++n;
+	}
+	FreeLibrary(lib);
+	return n;
 }
 
 void pc_pk_close(pc_parakeet *pk)

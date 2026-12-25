@@ -2,16 +2,25 @@
 # Dot-source this file from a script: . (Join-Path $PSScriptRoot "toolchain.ps1")
 
 function Get-ParakeetCMake {
-    $cmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-
-    $candidates = @(
-        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe",
-        "C:\Program Files\CMake\bin\cmake.exe"
-    )
+    # Prefer Visual Studio's bundled CMake (3.31.x): the copy on PATH may be a
+    # newer CMake whose CUDA compiler probe can break nvcc host-tool discovery.
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $paths = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        foreach ($path in @($paths)) {
+            if (-not $path) { continue }
+            $candidates.Add((Join-Path $path "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"))
+        }
+    }
+    $candidates.Add("C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")
+    $candidates.Add("C:\Program Files\CMake\bin\cmake.exe")
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) { return $candidate }
     }
+
+    $cmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
     throw "cmake.exe not found on PATH or in Visual Studio Build Tools."
 }
 

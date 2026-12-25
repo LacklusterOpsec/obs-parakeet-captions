@@ -13,8 +13,10 @@
 #include <plugin-support.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "parakeet-common.h"
+#include "parakeet-api.h"
 #include "caption-text.h"
 #include "caption-worker.h"
 #include "audio-ring.h"
@@ -44,6 +46,7 @@ struct caption_filter {
 	pc_worker *worker;    /* null until activate */
 	char model_path[512];
 	char library_path[512];
+	char device[48];
 	char srt_path[512];
 	char component[64];
 	char vad_path[512];
@@ -73,6 +76,7 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "caption_text_source", DEFAULT_TEXT_SOURCE);
 	obs_data_set_default_string(settings, "model_path", "");
 	obs_data_set_default_string(settings, "library_path", "");
+	obs_data_set_default_string(settings, "device", "");
 	obs_data_set_default_string(settings, "language", "en");
 	obs_data_set_default_int(settings, "caption_lines", 3);
 	obs_data_set_default_int(settings, "max_segment_seconds", 6);
@@ -96,18 +100,16 @@ static void filter_stop_worker(struct caption_filter *f)
 	}
 }
 
-static void filter_start_worker(struct caption_filter *f)
+static const char *filter_resolve_library(struct caption_filter *f)
 {
-	const char *text_name;
-	const char *library = f->library_path;
-
-	if (!f->model_path[0]) {
-		PC_LOG_INFO("filter id=%s: no model set; captions stay off", f->id);
-		return;
-	}
+	if (!f)
+		return "";
+	if (f->library_path[0])
+		return f->library_path;
 
 	/* No explicit library: use the runtime shipped with the plugin. */
-	if (!library[0]) {
+	f->default_lib[0] = '\0';
+	{
 		const char *data = obs_get_module_data_path(obs_current_module());
 		if (data && *data) {
 			snprintf(f->default_lib, sizeof(f->default_lib), "%s/bin/parakeet.dll", data);
@@ -120,7 +122,18 @@ static void filter_start_worker(struct caption_filter *f)
 					snprintf(f->default_lib, sizeof(f->default_lib), "%s", absolute);
 			}
 		}
-		library = f->default_lib;
+	}
+	return f->default_lib;
+}
+
+static void filter_start_worker(struct caption_filter *f)
+{
+	const char *text_name;
+	const char *library = filter_resolve_library(f);
+
+	if (!f->model_path[0]) {
+		PC_LOG_INFO("filter id=%s: no model set; captions stay off", f->id);
+		return;
 	}
 
 	if (!library[0]) {
@@ -137,6 +150,8 @@ static void filter_start_worker(struct caption_filter *f)
 
 		config.library_path = library;
 		config.model_path = f->model_path;
+		config.device = f->device;
+		config.allow_device_reset = pc_worker_active_count() == 0 ? 1 : 0;
 		config.language = f->language;
 		config.text_name = text_name;
 		config.srt_path = f->srt_path;
@@ -203,6 +218,8 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	snprintf(f->model_path, sizeof(f->model_path), "%s", stored ? stored : "");
 	stored = obs_data_get_string(settings, "library_path");
 	snprintf(f->library_path, sizeof(f->library_path), "%s", stored ? stored : "");
+	stored = obs_data_get_string(settings, "device");
+	snprintf(f->device, sizeof(f->device), "%s", stored ? stored : "");
 	stored = obs_data_get_string(settings, "language");
 	snprintf(f->language, sizeof(f->language), "%s", (stored && *stored) ? stored : "en");
 	f->caption_lines = (int)obs_data_get_int(settings, "caption_lines");
@@ -356,6 +373,10 @@ static void filter_update(void *data, obs_data_t *settings)
 	name = obs_data_get_string(settings, "library_path");
 	restart = restart || strcmp(f->library_path, name ? name : "") != 0;
 	snprintf(f->library_path, sizeof(f->library_path), "%s", name ? name : "");
+
+	name = obs_data_get_string(settings, "device");
+	restart = restart || strcmp(f->device, name ? name : "") != 0;
+	snprintf(f->device, sizeof(f->device), "%s", name ? name : "");
 
 	name = obs_data_get_string(settings, "language");
 	restart = restart || strcmp(f->language, name ? name : "") != 0;
@@ -617,6 +638,65 @@ static obs_property_t *find_prop(obs_properties_t *props, const char *name)
 	return NULL;
 }
 
+static bool device_is_cpu(const char *name)
+{
+	return name && _stricmp(name, "cpu") == 0;
+}
+
+static void device_hint_update(obs_properties_t *props, bool cpu_selected)
+{
+	obs_property_t *hint = find_prop(props, "device_hint");
+
+	if (!hint)
+		return;
+	obs_property_set_description(hint,
+				     obs_module_text(cpu_selected ? "DeviceHintCpu" : "DeviceHint"));
+	obs_property_text_set_info_type(hint, cpu_selected ? OBS_TEXT_INFO_WARNING
+							  : OBS_TEXT_INFO_NORMAL);
+}
+
+static pc_severity device_active_text(const struct caption_filter *f, char *out, size_t len)
+{
+	const char *cur = (f && f->worker) ? pc_worker_device(f->worker) : "";
+	bool cpu_active = device_is_cpu(cur);
+
+	if (cur && *cur)
+		snprintf(out, len,
+			 obs_module_text(cpu_active ? "DeviceActiveCpu" : "DeviceActive"),
+			 cpu_active ? "CPU" : cur);
+	else
+		snprintf(out, len, "%s", obs_module_text("DeviceActiveNone"));
+	return cpu_active ? PC_SEV_WARNING : PC_SEV_NORMAL;
+}
+
+/* Refresh the hint and active-device rows in place: OBS re-renders the
+ * existing properties object instead of calling get_properties again. */
+static bool device_modified(void *priv, obs_properties_t *props, obs_property_t *property,
+			    obs_data_t *settings)
+{
+	const struct caption_filter *f = priv;
+	const char *selected = settings ? obs_data_get_string(settings, "device") : NULL;
+	obs_property_t *active;
+	char text[240];
+	pc_severity sev;
+
+	UNUSED_PARAMETER(property);
+
+	if (!selected)
+		selected = (f && f->settings) ? obs_data_get_string(f->settings, "device") : "";
+	device_hint_update(props, device_is_cpu(selected));
+
+	active = find_prop(props, "device_active");
+	if (active) {
+		sev = device_active_text(f, text, sizeof(text));
+		obs_property_set_description(active, text);
+		obs_property_text_set_info_type(active, sev == PC_SEV_WARNING
+								? OBS_TEXT_INFO_WARNING
+								: OBS_TEXT_INFO_NORMAL);
+	}
+	return true;
+}
+
 /* The four label-only settings are pointless with labels off, so they follow
  * the checkbox instead of sitting there looking required. */
 static bool labels_modified(obs_properties_t *props, obs_property_t *property,
@@ -656,6 +736,57 @@ static obs_properties_t *filter_get_properties(void *data)
 		add_info(g, "model_path_hint", obs_module_text("ModelPathHint"), PC_SEV_NORMAL);
 		obs_properties_add_path(g, "library_path", obs_module_text("LibraryPath"),
 					OBS_PATH_FILE, obs_module_text("LibraryFilter"), NULL);
+		{
+			obs_property_t *device = obs_properties_add_list(
+				g, "device", obs_module_text("DeviceLabel"),
+				OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+			const char *lib = filter_resolve_library(f);
+			const char *current = (f && f->settings)
+						      ? obs_data_get_string(f->settings, "device")
+						      : "";
+			bool current_found;
+			bool cpu_selected;
+			pc_pk_device devs[32];
+			int count, i;
+
+			if (!current)
+				current = "";
+			current_found = !*current || device_is_cpu(current);
+			cpu_selected = device_is_cpu(current);
+			obs_property_list_add_string(device, obs_module_text("DeviceAuto"), "");
+			count = pc_pk_devices(lib, devs, 32);
+			for (i = 0; i < count; ++i) {
+				char label[240];
+
+				if (strcmp(devs[i].type, "gpu") != 0 &&
+				    strcmp(devs[i].type, "igpu") != 0)
+					continue;
+				if (devs[i].description[0])
+					snprintf(label, sizeof(label), "%s — %s", devs[i].name,
+						 devs[i].description);
+				else
+					snprintf(label, sizeof(label), "%s", devs[i].name);
+				obs_property_list_add_string(device, label, devs[i].name);
+				if (strcmp(current, devs[i].name) == 0)
+					current_found = true;
+			}
+			/* Keep CPU last and clearly marked: it is a troubleshooting
+			 * fallback, not a device fast enough for live captions. */
+			obs_property_list_add_string(device, obs_module_text("DeviceCpu"), "cpu");
+			if (!current_found)
+				obs_property_list_add_string(device, current, current);
+			obs_property_set_long_description(device, obs_module_text("DeviceHelp"));
+			obs_property_set_modified_callback2(device, device_modified, f);
+			add_info(g, "device_hint",
+				 obs_module_text(cpu_selected ? "DeviceHintCpu" : "DeviceHint"),
+				 cpu_selected ? PC_SEV_WARNING : PC_SEV_NORMAL);
+			{
+				char active[240];
+				pc_severity sev = device_active_text(f, active, sizeof(active));
+
+				add_info(g, "device_active", active, sev);
+			}
+		}
 		component = obs_properties_add_list(g, "model_component",
 						    obs_module_text("ModelComponent"),
 						    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);

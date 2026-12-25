@@ -42,6 +42,10 @@
 #define LINE_LEN 512
 #define STREAM_EOU_GRACE_SECONDS 1.2 /* max wait for a trailing word after <EOU> */
 
+/* Workers currently holding a parakeet context. A device switch resets the
+ * runtime's process-global backend, so it is only allowed while this is 0. */
+static volatile LONG g_active_workers = 0;
+
 struct pc_worker {
 	pc_ring *ring;
 	int source_rate;
@@ -49,6 +53,9 @@ struct pc_worker {
 	char model[512];
 	char component[64];
 	char language[64];
+	char device[48];
+	char active_device[48];
+	int allow_device_reset;
 	char text_name[160];
 	char status[256];
 	char srt_path[512];
@@ -922,15 +929,18 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
-	w->pk = pc_pk_open(w->library, w->model, w->component[0] ? w->component : NULL, w->status,
-			   sizeof(w->status));
+	w->pk = pc_pk_open_device(w->library, w->model,
+				  w->component[0] ? w->component : NULL, w->device,
+				  w->allow_device_reset, w->status, sizeof(w->status));
 	if (!w->pk) {
 		PC_LOG_INFO("worker: %s", w->status);
 		return 0;
 	}
 
+	snprintf(w->active_device, sizeof(w->active_device), "%s", pc_pk_active_device(w->pk));
 	set_status(w, "model loaded");
-	PC_LOG_INFO("worker: model loaded (abi %d, %s)", pc_pk_abi(w->pk), w->model);
+	PC_LOG_INFO("worker: model loaded (abi %d, %s, device=%s)", pc_pk_abi(w->pk), w->model,
+		    w->active_device);
 
 	w->stream = pc_pk_stream_open(w->pk, w->language);
 	w->streaming = w->stream != NULL;
@@ -1252,6 +1262,8 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	snprintf(w->component, sizeof(w->component), "%s",
 		 config->component ? config->component : "");
 	snprintf(w->language, sizeof(w->language), "%s", config->language ? config->language : "");
+	snprintf(w->device, sizeof(w->device), "%s", config->device ? config->device : "");
+	w->allow_device_reset = config->allow_device_reset;
 	snprintf(w->text_name, sizeof(w->text_name), "%s",
 		 config->text_name ? config->text_name : "");
 	snprintf(w->srt_path, sizeof(w->srt_path), "%s", config->srt_path ? config->srt_path : "");
@@ -1273,8 +1285,10 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	}
 	set_status(w, "starting");
 
+	InterlockedIncrement(&g_active_workers);
 	w->thread = CreateThread(NULL, 0, worker_main, w, 0, NULL);
 	if (!w->thread) {
+		InterlockedDecrement(&g_active_workers);
 		free(w);
 		return NULL;
 	}
@@ -1301,12 +1315,23 @@ void pc_worker_stop(pc_worker *w)
 	free(w->segment);
 	free(w->diar_buf);
 	free(w->utt_buf);
+	InterlockedDecrement(&g_active_workers);
 	free(w);
 }
 
 const char *pc_worker_status(const pc_worker *w)
 {
 	return w ? w->status : "";
+}
+
+const char *pc_worker_device(const pc_worker *w)
+{
+	return (w && w->active_device[0]) ? w->active_device : "";
+}
+
+int pc_worker_active_count(void)
+{
+	return (int)InterlockedCompareExchange(&g_active_workers, 0, 0);
 }
 
 /* The mode the worker settled into (streaming, segmented + VAD + labels, ...). */

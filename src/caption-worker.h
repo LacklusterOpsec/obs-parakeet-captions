@@ -16,6 +16,8 @@ typedef struct {
 	const char *vad_path;   /* explicit VAD model, or NULL/"" to use the bundle */
 	const char *diar_path;  /* explicit diarization model, or NULL/"" */
 	const char *speaker_path; /* explicit speaker encoder, or NULL/"" for the bundle */
+	const char *device;      /* "", "cpu", or runtime device name (CUDA0/Vulkan1) */
+	int allow_device_reset;  /* nonzero only when no other worker uses the runtime */
 	int lines;
 	int max_segment_seconds;
 	double srt_offset_s;
@@ -34,6 +36,10 @@ void pc_worker_stop(pc_worker *worker);
 
 /* Human-readable state for the properties pane (may be a load error). */
 const char *pc_worker_status(const pc_worker *worker);
+/* Active runtime compute device after model load (e.g. "Vulkan0"), or "". */
+const char *pc_worker_device(const pc_worker *worker);
+/* Number of live workers across all Parakeet filters in this OBS process. */
+int pc_worker_active_count(void);
 
 /* Mode the worker settled into: streaming (EOU), speaker-attributed streaming,
  * or segmented with optional VAD and labels. Never NULL. */

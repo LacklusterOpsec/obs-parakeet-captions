@@ -15,9 +15,30 @@ typedef struct pc_parakeet pc_parakeet;
 pc_parakeet *pc_pk_open(const char *library_path, const char *model_path, const char *component,
 			char *err, size_t err_len);
 
+/* Like pc_pk_open, but before loading the model optionally selects the
+ * process-wide runtime device. `device` is "" (auto), "cpu", or a runtime
+ * device name such as "CUDA0"/"Vulkan1". `allow_reset` must be nonzero only
+ * when no other model/context from this runtime is alive (switching resets the
+ * global backend). Older runtimes without the device API fall back to setting
+ * PARAKEET_DEVICE in the environment. */
+pc_parakeet *pc_pk_open_device(const char *library_path, const char *model_path,
+			       const char *component, const char *device, int allow_reset,
+			       char *err, size_t err_len);
+
 void pc_pk_close(pc_parakeet *pk);
 
 int pc_pk_abi(const pc_parakeet *pk);
+const char *pc_pk_active_device(const pc_parakeet *pk);
+
+/* Enumerates GPU/CPU devices known to the runtime library. Returns the number
+ * of devices copied (0 when the library or device API is unavailable). */
+typedef struct {
+	char name[48];
+	char description[160];
+	char type[16]; /* "cpu", "gpu", "igpu", "accel", "meta" */
+} pc_pk_device;
+
+int pc_pk_devices(const char *library_path, pc_pk_device *out, int max_devices);
 
 /* Opaque ASR context, for modules that combine it with another model
  * (diarization, speaker-attributed streaming). */

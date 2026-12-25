@@ -97,7 +97,12 @@ behavior, smoke-test in OBS:
    before testing model or speaker changes, then restore them afterwards.
 3. Check the filter properties pane: model summary, Model (.gguf) hint,
    **Open model manager…** button, and no native model list or speaker
-   rename/merge controls.
+   rename/merge controls. In **Compute device**, the dropdown lists
+   `Auto (first GPU)`, the loaded runtime's GPUs (`CUDA0`, `Vulkan0`,
+   `Vulkan1`, …), and `CPU (slow fallback, not for live captions)` last; the
+   **Active device** row names the device actually loaded. Selecting CPU turns
+   the hint and Active device row into warnings; selecting Auto or a GPU
+   restarts the worker and updates the log `device=…` line.
 4. In the dialog:
    - Models tab opens, the filter box narrows/restores rows, row states show
      downloaded / in use / partial / missing, and Download/Cancel/Use follow the

@@ -18,8 +18,10 @@ recordings and accessibility without sending audio anywhere.
 > downloads models from inside OBS. The runtime is bundled, so it coexists with
 > other plugins that ship `ggml.dll`.
 >
-> **Tested on:** Windows 11 x64, OBS Studio 33.0.3, NVIDIA GeForce RTX 5060 Ti,
-> with both the CUDA 13.5.1 and CUDA 12.9.2 runtime variants.
+> **Tested on:** Windows 11 x64, OBS Studio 33.0.3, NVIDIA GeForce RTX 5060 Ti
+> and Intel Graphics, with the CUDA 13.5.1, CUDA 12.9.2 and Vulkan runtime
+> variants (including the compute-device picker on `CUDA0`, `Vulkan0` and
+> `Vulkan1`).
 
 ## Table of contents
 
@@ -63,7 +65,7 @@ CUDA toolkit.
 3. Start OBS. Add **Parakeet Captions** as a filter on any audio source, then
    download a model with **Open model manager…** (or point **Model** at a local
    `.gguf` file). Models are not bundled in the zip; nothing is downloaded until
-   you choose one. Both zips include `LICENSE`, `THIRD_PARTY_NOTICES.md` and
+   you choose one. Every zip includes `LICENSE`, `THIRD_PARTY_NOTICES.md` and
    NVIDIA's CUDA EULA texts.
 
 Developers building locally: see [Build from source](#build-from-source-developers).
@@ -95,7 +97,7 @@ Developers building locally: see [Build from source](#build-from-source-develope
 | --- | --- | --- |
 | Windows 10/11 x64 | use + build | verified on Windows 11 |
 | OBS Studio 33.0.3 | use + build | pinned; a different major needs a rebuild |
-| GPU | recommended for live captions | NVIDIA GPU for the CUDA variants, or any Vulkan-capable NVIDIA / AMD / Intel GPU for the Vulkan variant. A CPU fallback works without a GPU but is much slower; see below |
+| GPU | required for live captions | NVIDIA GPU for the CUDA variants, or any Vulkan-capable NVIDIA / AMD / Intel GPU for the Vulkan variant. The CPU fallback is for troubleshooting only and is not fast enough for live captions; see below |
 | GPU driver | GPU use | CUDA 13.x (R580+) for `cuda13.5`, CUDA 12.x (Windows 528.33+) for `cuda12.9`, or a Vulkan 1.3-capable driver for `vulkan`; see [GPU compatibility](#cuda-compatibility) |
 | Visual Studio 2022 Build Tools | **build only** | MSVC x64 + Windows SDK 10.0.26100 |
 | CMake 3.28–3.30 | **build only** | the VS-bundled CMake works |
@@ -110,11 +112,15 @@ no separate runtime folder: it carries `parakeet.dll`, `pkc_ggml*.dll` and its
 runtime dependencies (CUDA/OpenMP redistributables for CUDA zips; the Vulkan
 zip needs the system `vulkan-1.dll` loader from the GPU driver).
 
-**No NVIDIA GPU?** A CPU fallback is built in. Set `PARAKEET_DEVICE=cpu` before
-launching OBS to force it, or let the runtime fall back when no CUDA device is
-usable. The CPU path is compiled with `/arch:AVX2`, is much slower than CUDA,
-and is not the benchmarked live-caption path; if you try it, prefer a small
-model such as `realtime_eou_120m-v1-q8_0` or `tdt_ctc-110m-q8_0`.
+**No usable GPU?** A CPU fallback is built in, but it is **not fast enough for
+live captions** and exists only to confirm the plugin works or diagnose a
+runtime/GPU problem. It is listed last as **CPU (slow fallback, not for live
+captions)** in the **Compute device** dropdown (or set `PARAKEET_DEVICE=cpu`
+before launching OBS, or let the runtime fall back when no GPU device is
+usable). Selecting CPU shows a warning in the pane and on the Active device
+row. The CPU path is compiled with `/arch:AVX2`; if you experiment with it,
+prefer a small model such as `realtime_eou_120m-v1-q8_0` or
+`tdt_ctc-110m-q8_0`. For real captioning, use a CUDA or Vulkan variant on a GPU.
 
 Pinned in `buildspec.json`: `obs-studio 33.0.3`, `obs-deps 2026-10-23`.
 The properties pane stays native, while the **Models and Speakers** window is a
@@ -208,7 +214,8 @@ The `vulkan` variant uses parakeet.cpp's Vulkan backend (`GGML_VULKAN` /
 Vulkan loader (`vulkan-1.dll`). It works on NVIDIA, AMD and Intel GPUs; ops a
 Vulkan backend lacks fall back to CPU. It ships no CUDA runtime DLLs and is
 built against the LunarG Vulkan SDK (`glslc`, headers, `vulkan-1.lib`).
-`PARAKEET_DEVICE=Vulkan0` (or `Vulkan1`, etc.) selects a specific device; on a
+Pick a specific GPU in the filter's **Compute device** dropdown (`Vulkan0`,
+`Vulkan1`, …), or set `PARAKEET_DEVICE=Vulkan0` for direct runtime tests; on a
 machine without Vulkan it falls back to the CPU backend. Upstream marks Vulkan
 as supported but not CI-exercised, so treat it as the compatibility variant
 rather than the primary tested path.
@@ -230,9 +237,10 @@ q8_0 is the better choice on this GPU. The worker log line
 keeping up: `dropped` should stay constant during a session, and `in`/`out`
 should track wall-clock seconds. If captions feel late:
 
-- Check that a CUDA GPU is actually selected (the runtime prints `pk::Backend
-  using device: CUDA0` to stderr when run outside OBS; force CPU for comparison
-  with `PARAKEET_DEVICE=cpu`).
+- Check the **Active device** row in the filter properties: it should name a GPU
+  (`CUDA0`, `Vulkan0`, …), and the OBS log records `worker: model loaded (…
+  device=CUDA0)` or similar. CPU is a troubleshooting fallback only and is not
+  fast enough for live captions.
 - Avoid running several transcription plugins on the GPU at once (for example
   LocalVocal Whisper filters alongside Parakeet); they contend for VRAM/GPU.
 - Lower **Max line length** (2–3 s) when speech is continuous, so lines roll
@@ -508,12 +516,22 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
   **VAD** uses the bundle's VAD component or the energy gate, diarization and
   speaker encoder use the bundle's components, and an empty **Subtitles** path
   writes no SRT.
+- **Compute device** in the **Model** group lists `Auto (first GPU)`, every GPU
+  the loaded runtime reports (`CUDA0 — …` for CUDA; `Vulkan0 — …`,
+  `Vulkan1 — …` for Vulkan), and **CPU (slow fallback, not for live captions)**
+  last. The **Active device** row shows the device the worker actually loaded
+  (for example `Active device: CUDA0`). Changing the dropdown restarts this
+  filter's worker on the new device when no other Parakeet filter is active; if
+  another Parakeet filter is using the runtime, restart OBS to apply the saved
+  choice. Selecting CPU turns both the hint and Active device row into a
+  warning that the CPU fallback is not fast enough for live captions.
 - **Status** is four labelled rows: `Capture:` (● Active (source) / ○
   Inactive), `Mode:` (streaming (EOU), speaker-attributed streaming, or
   segmented with + VAD / + labels), `Status:` (the worker's state) and
   `Download:` (Idle, Running with MB and %, Cancelled … resumable, Done, or
-  Failed with the reason). Only failures use warning/error colour. Internal ABI
-  versions are not shown; they are written to the OBS log.
+  Failed with the reason). In the Status group only failures use warning/error
+  colour; the Compute device warning is described above. Internal ABI versions
+  are not shown; they are written to the OBS log.
 - The model folder is shown in the **Model** group, beside the model path. Its
   hint says a local `.gguf` can be pointed at there, or one downloaded in the
   model manager can be applied with **Use selected model**.
@@ -546,6 +564,8 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
 | Download ends with `digest mismatch` | The bytes on disk did not match the published SHA-256 (partial file from an older transfer, or a proxy that rewrites content). | The file is quarantined as `.bad`; delete it and download again. |
 | Model loads but no captions | The source is silent, or speech never pauses (segments are cut at 12 s), or the text source is not in the scene. | Check the source's audio meter; look for `worker: in=… rms=…` in the log. |
 | Captions appear in the wrong place | The plugin-created text source keeps its default bottom-centre transform. | Move/scale the `Parakeet Captions` source; or select your own text source in the filter properties. |
+| Captions are extremely slow, or `Active device` shows CPU | **CPU (slow fallback)** is selected, or the loaded runtime found no usable GPU and fell back to CPU. The CPU path is not fast enough for live captions. | Choose **Auto (first GPU)** or a specific GPU in **Compute device**. If no GPU is listed, check that the installed runtime variant matches the GPU/driver (CUDA 13.5 vs 12.9, or Vulkan) and that the driver is installed; restart OBS if another Parakeet filter is active. |
+| The selected device did not change after another Parakeet filter was active | The runtime's compute backend is process-global and is only reset when no Parakeet worker is alive; the setting is saved and applied on the next start. | Restart OBS. |
 
 ## OpenSpec
 

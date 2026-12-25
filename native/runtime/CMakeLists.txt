@@ -70,6 +70,15 @@ endif()
 
 add_subdirectory("${PARAKEET_SOURCE_DIR}" parakeet)
 
+# Stable C wrappers for enumerating and selecting the runtime compute device.
+# Kept in this project so the pinned parakeet.cpp checkout stays untouched.
+if(TARGET parakeet)
+    target_sources(parakeet PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/device_api.cpp")
+    target_include_directories(parakeet PRIVATE
+        "${PARAKEET_SOURCE_DIR}/src"
+        "${PARAKEET_SOURCE_DIR}/third_party/ggml/include")
+endif()
+
 # Unique base names: import libraries follow OUTPUT_NAME, so parakeet.dll's
 # import table references pkc_ggml*.dll.
 set(_pk_ggml_targets ggml ggml-base ggml-cpu)
