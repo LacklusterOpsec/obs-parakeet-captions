@@ -25,7 +25,8 @@ start.
 #### Scenario: Active device is reported
 - **WHEN** the worker has loaded the model
 - **THEN** the Active device row names the loaded device (`CUDA0`, `Vulkan0`,
-  `Vulkan1`, …) or shows `-` before load
+  `Vulkan1`, …) or shows `-` before load, and an open pane refreshes the row
+  automatically when a worker restart finishes
 
 #### Scenario: CPU warning
 - **WHEN** CPU is selected or active

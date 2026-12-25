@@ -71,11 +71,35 @@ format strings.
 enough for live captions, and the active row shows `CPU` in warning colour when
 the runtime settled on CPU.
 
-### Toolchain CMake preference
+### Refreshing the pane after the worker loads
+
+OBS re-renders the existing properties object when a modified callback returns
+true; it does not call `get_properties` again. To make the Active device and
+status rows update after a device change, the worker calls an optional
+`notify` callback once the model/device has finished loading (or failed).
+The filter implements that callback with `obs_source_update_properties(source)`,
+the OBS API designed to tell open properties views to re-query
+`obs_source_properties`; OBS's filters dialog queues `ReloadProperties` on the
+UI thread. The worker is joined before the filter is destroyed, so the source
+pointer stays valid.
+
+### Toolchain and build PATH
 
 `Get-ParakeetCMake` now prefers the CMake bundled with Visual Studio Build
 Tools (3.31.x) over `cmake.exe` from PATH (4.5.x), whose CUDA compiler probe
 could fail to locate `cl.exe` when reconfiguring CUDA variants.
+`build-runtime.ps1` writes a small build-only PATH into its child `.cmd`
+(System directories, Git bash, CMake, Ninja, sh, ccache and the GPU toolkit)
+because a long PowerShell-profile PATH made `vcvars64.bat` exceed cmd.exe's
+8191-character variable limit with "The input line is too long".
+
+### Committed device check script
+
+`native/check-device-runtime.ps1` loads a variant's `parakeet.dll` with
+`LoadLibraryExW` + altered search path, binds the device exports through
+.NET delegates, prints devices, rejects an unknown device, and optionally
+transcribes a `-Model`/`-Wav` clip on each `-Devices` entry (comma list) while
+checking the active-device query matches.
 
 ## Risks / Trade-offs
 
