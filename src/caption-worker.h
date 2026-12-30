@@ -22,6 +22,9 @@ typedef struct {
 	 * (or load fails) so an open properties pane can re-query its rows. */
 	void (*notify)(void *user);
 	void *notify_user;
+	/* Optional auto-reset Windows event (HANDLE as void*) signalled by the
+	 * audio callback when new frames enter the ring; worker waits on it. */
+	void *wake_event;
 	int lines;
 	int max_segment_seconds;
 	double srt_offset_s;

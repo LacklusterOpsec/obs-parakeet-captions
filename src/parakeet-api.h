@@ -52,7 +52,17 @@ int pc_pk_transcribe(pc_parakeet *pk, const float *pcm, size_t frames, int sampl
 /* Cache-aware streaming session (EOU models). NULL when the model cannot stream. */
 typedef struct pc_pk_stream pc_pk_stream;
 
+#define PC_PK_STREAM_CAP_EOU_EVENTS 1
+#define PC_PK_STREAM_CAP_EOU_FLUSHES_WORD 2
+
 pc_pk_stream *pc_pk_stream_open(pc_parakeet *pk, const char *language);
+
+/* Capability bits reported by the loaded runtime (0 when unavailable). */
+int pc_pk_stream_caps(const pc_parakeet *pk);
+
+/* Clears stream audio/state/text while keeping the stream open. Returns 0 on
+ * success, -1 when the runtime does not expose stream reset or it fails. */
+int pc_pk_stream_reset(pc_pk_stream *s);
 
 /* Feeds 16 kHz mono PCM. Copies the JSON document into `out`:
  *   {"text":...,"eou":0/1,"eob":0/1,"events":[...],"words":[{"w","start","end"},...]}

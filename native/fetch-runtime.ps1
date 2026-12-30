@@ -47,6 +47,22 @@ $patch = Join-Path $PSScriptRoot "..\cmake\patches\patch-parakeet.cmake"
 & $cmake "-DSRC=$($Destination -replace '\\', '/')" -P $patch
 if ($LASTEXITCODE -ne 0) { throw "patching failed" }
 
+# Local streaming latency patch: finalize the open word on EOU/EOB and expose
+# the additive stream capability bit. Applied idempotently so an existing
+# checkout (or a fresh checkout from fetch) gets the same runtime behavior.
+$flushPatch = Join-Path $PSScriptRoot "patches\parakeet-stream-eou-flush.patch"
+git -C $Destination apply --check $flushPatch *> $null
+if ($LASTEXITCODE -eq 0) {
+    git -C $Destination apply $flushPatch
+    if ($LASTEXITCODE -ne 0) { throw "streaming EOU flush patch failed" }
+} else {
+    git -C $Destination apply --reverse --check $flushPatch *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "streaming EOU flush patch does not apply cleanly to $Destination"
+    }
+    Write-Host "Streaming EOU flush patch already applied."
+}
+
 Write-Host ""
 Write-Host "Pinned at $Commit, patched for embedded use."
 Write-Host "Configure with:"

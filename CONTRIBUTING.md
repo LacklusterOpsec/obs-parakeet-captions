@@ -100,10 +100,15 @@ behavior, smoke-test in OBS:
    rename/merge controls. In **Compute device**, the dropdown lists
    `Auto (first GPU)`, the loaded runtime's GPUs (`CUDA0`, `Vulkan0`,
    `Vulkan1`, …), and `CPU (slow fallback, not for live captions)` last; the
-   **Active device** row names the device actually loaded. Selecting CPU turns
-   the hint and Active device row into warnings; selecting Auto or a GPU
-   restarts the worker and updates both the log `device=…` line and the open
-   pane's Active device row without reopening the pane.
+   **Active device** row names the device actually loaded. Auto prefers a
+   discrete GPU over an integrated GPU; selecting CPU or an iGPU turns the hint
+   and Active device row into warnings; selecting Auto or a GPU restarts the
+   worker and updates both the log `device=…` line and the open pane's Active
+   device row without reopening the pane. A new filter's **Max line length**
+   defaults to 3 s while saved values are preserved. Verify streaming partials
+   show the open word and EOU lines commit immediately; with Speaker labels on,
+   streaming text keeps EOU cadence (lines may commit unlabelled until
+   attribution resolves) and segmented labels transcribe each segment once.
 4. In the dialog:
    - Models tab opens, the filter box narrows/restores rows, row states show
      downloaded / in use / partial / missing, and Download/Cancel/Use follow the

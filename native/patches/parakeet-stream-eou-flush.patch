@@ -1,0 +1,41 @@
+diff --git a/include/parakeet_capi.h b/include/parakeet_capi.h
+index 739cd70..7dcb0fd 100644
+--- a/include/parakeet_capi.h
++++ b/include/parakeet_capi.h
+@@ -576,6 +576,7 @@ void parakeet_capi_stream_free(parakeet_stream* s);
+ int parakeet_capi_stream_kind(const parakeet_ctx* ctx);
+ 
+ #define PARAKEET_STREAM_CAP_EOU_EVENTS 1    /* a stream of this context can raise <EOU>/<EOB> */
++#define PARAKEET_STREAM_CAP_EOU_FLUSHES_WORD 2 /* an EOU/EOB also finalizes the trailing open word */
+ int parakeet_capi_stream_caps(const parakeet_ctx* ctx);
+ 
+ // Options for parakeet_capi_stream_begin_opts. Fill with
+diff --git a/src/parakeet_capi.cpp b/src/parakeet_capi.cpp
+index a6b6e49..e7f9140 100644
+--- a/src/parakeet_capi.cpp
++++ b/src/parakeet_capi.cpp
+@@ -1243,7 +1243,7 @@ extern "C" int parakeet_capi_stream_kind(const parakeet_ctx* ctx) {
+ 
+ extern "C" int parakeet_capi_stream_caps(const parakeet_ctx* ctx) {
+     return parakeet_capi_stream_kind(ctx) == PARAKEET_STREAM_KIND_CACHE_AWARE
+-               ? PARAKEET_STREAM_CAP_EOU_EVENTS : 0;
++               ? (PARAKEET_STREAM_CAP_EOU_EVENTS | PARAKEET_STREAM_CAP_EOU_FLUSHES_WORD) : 0;
+ }
+ 
+ extern "C" parakeet_stream* parakeet_capi_stream_begin_opts(parakeet_ctx* ctx,
+diff --git a/src/streaming.cpp b/src/streaming.cpp
+index d8c9e86..30c0048 100644
+--- a/src/streaming.cpp
++++ b/src/streaming.cpp
+@@ -267,6 +267,11 @@ std::vector<int32_t> StreamingSession::feed_mel_chunk(const std::vector<float>&
+     // Regroup the accumulated tokens; words before the last (still-open) one are
+     // final and become available to drain_words().
+     regroup_words(/*flush_all=*/false);
++    if (last_chunk_had_eou_) {
++        // <EOU>/<EOB> closes this utterance: make the trailing word final in
++        // the same drain instead of leaving it open for the next utterance.
++        regroup_words(/*flush_all=*/true);
++    }
+ 
+     // 4. End-of-utterance reset. The realtime EOU model is trained to emit <EOU>
+     //    (end of utterance) / <EOB> (backchannel) and have the decoder START THE

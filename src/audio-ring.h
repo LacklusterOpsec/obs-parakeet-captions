@@ -29,5 +29,10 @@ size_t pc_ring_read(pc_ring *ring, float *out, size_t max_frames);
  * worker starts so a restarted model does not process stale audio. */
 void pc_ring_discard(pc_ring *ring);
 
+/* Worker-only: retains at most the newest `keep_frames` queued frames,
+ * atomically advancing the read index so stale startup audio is dropped
+ * without touching the audio callback. */
+void pc_ring_keep_latest(pc_ring *ring, size_t keep_frames);
+
 size_t pc_ring_available(const pc_ring *ring);
 uint64_t pc_ring_dropped(const pc_ring *ring);

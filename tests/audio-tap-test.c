@@ -104,6 +104,34 @@ static void test_ring_discard(void)
 	pc_ring_destroy(ring);
 }
 
+static void test_ring_keep_latest(void)
+{
+	pc_ring *ring = pc_ring_create(4096);
+	float in[3000];
+	float out[3000];
+	size_t got, i;
+
+	CHECK(ring != NULL, "keep-latest ring create failed");
+	for (i = 0; i < 3000; ++i)
+		in[i] = (float)i;
+	CHECK(pc_ring_write(ring, in, 3000) == 3000, "keep-latest write failed");
+	pc_ring_keep_latest(ring, 100);
+	CHECK(pc_ring_available(ring) == 100, "keep-latest left %zu frames",
+	      pc_ring_available(ring));
+	got = pc_ring_read(ring, out, 3000);
+	CHECK(got == 100, "keep-latest read returned %zu", got);
+	for (i = 0; i < got; ++i)
+		CHECK(out[i] == in[2900 + i], "keep-latest frame %zu = %f", i, out[i]);
+
+	/* Keeping more than available is a no-op; zero clears the queue. */
+	CHECK(pc_ring_write(ring, in, 50) == 50, "keep-latest second write failed");
+	pc_ring_keep_latest(ring, 500);
+	CHECK(pc_ring_available(ring) == 50, "keep-latest enlarged queue");
+	pc_ring_keep_latest(ring, 0);
+	CHECK(pc_ring_available(ring) == 0, "keep-latest zero left data");
+	pc_ring_destroy(ring);
+}
+
 static void test_downmix(void)
 {
 	float a[4] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -141,6 +169,7 @@ int main(void)
 	test_ring_ordering();
 	test_ring_overflow_drops_incoming();
 	test_ring_discard();
+	test_ring_keep_latest();
 	test_downmix();
 
 	if (failures) {

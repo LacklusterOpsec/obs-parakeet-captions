@@ -20,8 +20,12 @@
 #include <obs-module.h>
 
 #include "caption-text.h"
+#include "caption-publisher.h"
 #include "parakeet-api.h"
+#include "parakeet-attrib.h"
+#include "stream-state.h"
 #include "attrib-parse.h"
+#include "attrib-map.h"
 #include "rolling-audio.h"
 #include "speaker-map.h"
 #include "speaker-bank.h"
@@ -40,7 +44,15 @@
 #define PRE_ROLL_SAMPLES (TARGET_RATE / 10)    /* 100 ms */
 #define LINE_COUNT 5
 #define LINE_LEN 512
-#define STREAM_EOU_GRACE_SECONDS 1.2 /* max wait for a trailing word after <EOU> */
+#define STREAM_FEED_FRAMES 1024 /* <=64 ms at 16 kHz: at most one model chunk per JSON */
+#define STREAM_WARMUP_FRAMES 1600
+#define STREAM_WARMUP_STEPS 20
+#define STARTUP_KEEP_SECONDS 0.5
+#define ATTR_PCM_CAPACITY ((size_t)60 * TARGET_RATE)
+#define ATTR_HIST_SECONDS 30
+#define ATTR_SEG_MAX 256
+#define ATTR_ACTIVE_MAX 32
+#define ATTR_JOB_MAX 8
 
 /* Workers currently holding a parakeet context. A device switch resets the
  * runtime's process-global backend, so it is only allowed while this is 0. */
@@ -126,17 +138,39 @@ struct pc_worker {
 	/* streaming (cache-aware EOU) state */
 	pc_pk_stream *stream;
 	int streaming;
+	int stream_caps;
+	int stream_flushes_word;
+	pc_stream_state stream_state;
 	char partial[1024];
 	char last_published[4096];
 	char json[32768];
+
+	/* async speaker attribution (streaming diarization + embedding) */
+	int attr_active;
+	volatile LONG attr_stop;
+	HANDLE attr_thread;
+	pc_pk_diar_stream *attr_diar;
+	pc_ring *attr_pcm_ring;
+	pc_roll attr_hist;
+	CRITICAL_SECTION attr_seg_lock;
+	pc_diar_segment attr_segs[ATTR_SEG_MAX];
+	int attr_seg_count;
+	pc_diar_segment attr_active_segs[ATTR_ACTIVE_MAX];
+	int attr_active_count;
+	CRITICAL_SECTION attr_job_lock;
 	struct {
-		char w[64];
-		float start;
-		float end;
-	} words[512];
-	int word_count;
-	float boundary;
-	int have_boundary;
+		float *pcm;
+		size_t frames;
+		int speaker;
+	} attr_jobs[ATTR_JOB_MAX];
+	int attr_job_count;
+	int model_bank[PC_SPEAKER_MAX];
+	int attr_failure_logged;
+	volatile LONG main_inference;
+
+	/* wake/coalesced UI publishing */
+	HANDLE wake_event;
+	pc_publisher *publisher;
 };
 
 static void set_status(pc_worker *w, const char *fmt, ...)
@@ -163,7 +197,6 @@ static void push_line(pc_worker *w, const char *text)
 static void publish(pc_worker *w)
 {
 	char text[4096];
-	obs_source_t *source;
 	size_t used = 0;
 	int i;
 
@@ -181,16 +214,11 @@ static void publish(pc_worker *w)
 			used += (size_t)n;
 	}
 
-	/* Called on every feed; only touch OBS when the rendered text changed. */
+	/* Called on every feed; only queue when the rendered text changed. */
 	if (strcmp(text, w->last_published) == 0)
 		return;
 	snprintf(w->last_published, sizeof(w->last_published), "%s", text);
-
-	source = obs_get_source_by_name(w->text_name);
-	if (source) {
-		pc_text_set(source, text);
-		obs_source_release(source);
-	}
+	pc_publisher_publish(w->publisher, text);
 }
 
 /* Maps a model speaker index to a stable "Speaker N" for this filter
@@ -253,7 +281,7 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 		if (w->identity) {
 			float seconds = pcm && frames ? (float)frames / TARGET_RATE : 0.0f;
 
-			/* Short utterances carry too little voice to enrol from; they
+			/* Short utterances carry too little voice to enroll from; they
 			 * borrow the binding learned from a longer one instead. */
 			if (pcm && seconds >= MIN_EMBED_SECONDS) {
 				float emb[PC_SPEAKER_DIM_MAX];
@@ -329,6 +357,324 @@ static void emit_utterance(pc_worker *w, const char *text, int speaker, double s
 	if (w->srt)
 		pc_srt_add(w->srt, start, end, line);
 	publish(w);
+}
+
+static void emit_line_with_label(pc_worker *w, const char *text, const char *label, double start,
+				double end)
+{
+	char line[LINE_LEN];
+	const char *lab = label ? label : "";
+
+	if (!text || !*text)
+		return;
+	if (lab[0] && w->line_count > 0 &&
+	    pc_turn_continues(w->last_label, lab, start - w->last_label_end)) {
+		size_t used = strlen(w->lines[w->line_count - 1]);
+
+		if (used + strlen(text) + 2 < LINE_LEN) {
+			snprintf(w->lines[w->line_count - 1] + used, LINE_LEN - used, " %s", text);
+			w->last_label_end = end;
+			publish(w);
+			return;
+		}
+	}
+	if (lab[0])
+		snprintf(line, sizeof(line), "%s: %s", lab, text);
+	else
+		snprintf(line, sizeof(line), "%s", text);
+	push_line(w, line);
+	snprintf(w->last_label, sizeof(w->last_label), "%s", lab);
+	w->last_label_start = start;
+	w->last_label_end = end;
+	if (w->srt)
+		pc_srt_add(w->srt, start, end, line);
+	publish(w);
+}
+
+static int attr_lookup_speaker(pc_worker *w, double start, double end)
+{
+	int speaker;
+
+	if (!w || !w->attr_active)
+		return -1;
+	EnterCriticalSection(&w->attr_seg_lock);
+	speaker = pc_attrib_pick_speaker(w->attr_segs, w->attr_seg_count, w->attr_active_segs,
+					  w->attr_active_count, start, end);
+	LeaveCriticalSection(&w->attr_seg_lock);
+	return speaker;
+}
+
+static void attr_enqueue_embed(pc_worker *w, int speaker, double start, double end)
+{
+	uint64_t a, b;
+	size_t frames;
+	float *copy;
+
+	if (!w || !w->identity || !w->attr_hist.data || speaker < 0 || speaker >= PC_SPEAKER_MAX)
+		return;
+	if (end - start < (double)MIN_EMBED_SECONDS)
+		return;
+	a = (uint64_t)llround(start * TARGET_RATE);
+	b = (uint64_t)llround(end * TARGET_RATE);
+	if (b <= a)
+		return;
+	if (b - a > (uint64_t)ATTR_HIST_SECONDS * TARGET_RATE)
+		a = b - (uint64_t)ATTR_HIST_SECONDS * TARGET_RATE;
+	frames = (size_t)(b - a);
+	copy = malloc(frames * sizeof(float));
+	if (!copy)
+		return;
+	frames = pc_roll_slice(&w->attr_hist, a, b, copy, frames);
+	if (frames < (size_t)(MIN_EMBED_SECONDS * TARGET_RATE)) {
+		free(copy);
+		return;
+	}
+	if (!TryEnterCriticalSection(&w->attr_job_lock)) {
+		free(copy);
+		return;
+	}
+	if (w->attr_job_count < ATTR_JOB_MAX) {
+		int i = w->attr_job_count++;
+
+		w->attr_jobs[i].pcm = copy;
+		w->attr_jobs[i].frames = frames;
+		w->attr_jobs[i].speaker = speaker;
+		copy = NULL;
+	}
+	LeaveCriticalSection(&w->attr_job_lock);
+	free(copy);
+}
+
+static void attr_handle_embed(pc_worker *w, float *pcm, size_t frames, int speaker)
+{
+	float emb[PC_SPEAKER_DIM_MAX];
+	char err[256] = {0};
+	char name[PC_SPEAKER_NAME_LEN] = {0};
+	int dim, idx = -1, created = 0;
+	float score = 0.0f;
+
+	if (!w || !w->speaker || !pcm || frames == 0) {
+		free(pcm);
+		return;
+	}
+	dim = pc_pk_speaker_embed(w->speaker, pcm, frames, emb, PC_SPEAKER_DIM_MAX, err, sizeof(err));
+	free(pcm);
+	if (dim <= 0) {
+		PC_LOG_INFO("worker: embedding failed: %s", err[0] ? err : "unknown");
+		return;
+	}
+	EnterCriticalSection(&w->bank_lock);
+	idx = pc_bank_identify(&w->bank, emb, dim, w->speaker_threshold, &score, &created);
+	if (idx >= 0) {
+		if (speaker >= 0 && speaker < PC_SPEAKER_MAX)
+			w->model_bank[speaker] = idx;
+		w->last_identity_score = score;
+		w->speakers_seen = w->bank.count;
+		snprintf(name, sizeof(name), "%s", w->bank.entries[idx].name);
+	}
+	LeaveCriticalSection(&w->bank_lock);
+	if (idx >= 0 && created)
+		PC_LOG_INFO("worker: enrolled %s (score %.2f)", name, score);
+}
+
+static void attr_resolve_label(pc_worker *w, int speaker, double start, double end, char *label,
+			       size_t label_len)
+{
+	int before = w->speakers_seen;
+
+	label[0] = '\0';
+	if (!w->labels_enabled || speaker < 0)
+		return;
+	if (w->identity) {
+		int bank_idx = -1;
+
+		EnterCriticalSection(&w->bank_lock);
+		if (speaker < PC_SPEAKER_MAX)
+			bank_idx = w->model_bank[speaker];
+		if (bank_idx >= 0 && bank_idx < w->bank.count)
+			snprintf(label, label_len, "%s", w->bank.entries[bank_idx].name);
+		LeaveCriticalSection(&w->bank_lock);
+		attr_enqueue_embed(w, speaker, start, end);
+		if (!label[0] && w->line_count > 0 && w->last_label[0] &&
+		    start - w->last_label_end < PC_TURN_GAP_SECONDS)
+			snprintf(label, label_len, "%s", w->last_label);
+	} else {
+		int n = pc_speaker_map_label(&w->labels, speaker);
+
+		if (n > 0)
+			snprintf(label, label_len, "Speaker %d", n);
+		w->speakers_seen = w->labels.count;
+	}
+	if (w->speakers_seen < 2) {
+		label[0] = '\0';
+		set_status(w, "labels off: single speaker");
+		if (before == 0)
+			PC_LOG_INFO("worker: labels off: single speaker");
+	} else if (before < 2) {
+		PC_LOG_INFO("worker: speaker labels active (%d speakers)", w->speakers_seen);
+	}
+}
+
+static void emit_attributed_line(pc_worker *w, const char *text, double start, double end)
+{
+	char label[PC_SPEAKER_NAME_LEN] = {0};
+	int speaker = -1;
+
+	if (w->labels_enabled && w->attr_active) {
+		speaker = attr_lookup_speaker(w, start, end);
+		if (speaker >= 0)
+			attr_resolve_label(w, speaker, start, end, label, sizeof(label));
+	}
+	emit_line_with_label(w, text, label, start, end);
+}
+
+static DWORD WINAPI attr_thread_main(LPVOID param)
+{
+	pc_worker *w = param;
+	float *buf = malloc(2048 * sizeof(float));
+
+	if (!buf)
+		return 0;
+	while (!InterlockedCompareExchange(&w->attr_stop, 0, 0)) {
+		for (;;) {
+			float *pcm = NULL;
+			size_t frames = 0;
+			int speaker = 0;
+
+			EnterCriticalSection(&w->attr_job_lock);
+			if (w->attr_job_count > 0) {
+				pcm = w->attr_jobs[0].pcm;
+				frames = w->attr_jobs[0].frames;
+				speaker = w->attr_jobs[0].speaker;
+				memmove(&w->attr_jobs[0], &w->attr_jobs[1],
+					(size_t)(w->attr_job_count - 1) * sizeof(w->attr_jobs[0]));
+				w->attr_job_count--;
+			}
+			LeaveCriticalSection(&w->attr_job_lock);
+			if (!pcm)
+				break;
+			attr_handle_embed(w, pcm, frames, speaker);
+		}
+		{
+			size_t got = pc_ring_read(w->attr_pcm_ring, buf, 2048);
+			pc_diar_segment segs[32], active[ATTR_ACTIVE_MAX];
+			int n = 0, na = 0, i;
+			char err[256] = {0};
+
+			if (!got) {
+				Sleep(5);
+				continue;
+			}
+			while (!InterlockedCompareExchange(&w->attr_stop, 0, 0) &&
+			       InterlockedCompareExchange(&w->main_inference, 0, 0))
+				Sleep(1);
+			if (InterlockedCompareExchange(&w->attr_stop, 0, 0))
+				break;
+			if (pc_pk_diar_stream_feed(w->attr_diar, buf, got, 0, segs, 32, &n, err,
+						   sizeof(err)) != 0) {
+				if (!w->attr_failure_logged) {
+					w->attr_failure_logged = 1;
+					PC_LOG_INFO("worker: streaming diarization failed (%s); lines stay unlabelled",
+						    err[0] ? err : "unknown");
+				}
+				Sleep(20);
+				continue;
+			}
+			if (pc_pk_diar_stream_active(w->attr_diar, active, ATTR_ACTIVE_MAX, &na, err,
+						     sizeof(err)) != 0)
+				na = 0;
+			EnterCriticalSection(&w->attr_seg_lock);
+			if (n > 0) {
+				int room = ATTR_SEG_MAX - w->attr_seg_count;
+				if (n > room) {
+					int drop = n - room;
+					if (drop > w->attr_seg_count)
+						drop = w->attr_seg_count;
+					memmove(&w->attr_segs[0], &w->attr_segs[drop],
+						(size_t)(w->attr_seg_count - drop) * sizeof(w->attr_segs[0]));
+					w->attr_seg_count -= drop;
+					room = ATTR_SEG_MAX - w->attr_seg_count;
+				}
+				for (i = 0; i < n && i < room; ++i)
+					w->attr_segs[w->attr_seg_count++] = segs[i];
+			}
+			w->attr_active_count = na > ATTR_ACTIVE_MAX ? ATTR_ACTIVE_MAX : na;
+			for (i = 0; i < w->attr_active_count; ++i)
+				w->attr_active_segs[i] = active[i];
+			LeaveCriticalSection(&w->attr_seg_lock);
+		}
+	}
+	free(buf);
+	return 0;
+}
+
+static void attr_shutdown(pc_worker *w)
+{
+	if (!w || !w->attr_active)
+		return;
+	InterlockedExchange(&w->attr_stop, 1);
+	if (w->attr_thread) {
+		WaitForSingleObject(w->attr_thread, 3000);
+		CloseHandle(w->attr_thread);
+		w->attr_thread = NULL;
+	}
+	EnterCriticalSection(&w->attr_job_lock);
+	for (int i = 0; i < w->attr_job_count; ++i)
+		free(w->attr_jobs[i].pcm);
+	w->attr_job_count = 0;
+	LeaveCriticalSection(&w->attr_job_lock);
+	if (w->attr_diar) {
+		pc_pk_diar_stream_close(w->attr_diar);
+		w->attr_diar = NULL;
+	}
+	if (w->attr_pcm_ring) {
+		pc_ring_destroy(w->attr_pcm_ring);
+		w->attr_pcm_ring = NULL;
+	}
+	pc_roll_free(&w->attr_hist);
+	DeleteCriticalSection(&w->attr_seg_lock);
+	DeleteCriticalSection(&w->attr_job_lock);
+	w->attr_active = 0;
+}
+
+static int attr_start(pc_worker *w)
+{
+	char err[256] = {0};
+
+	if (!w->labels_enabled || !w->diar)
+		return 0;
+	w->attr_diar = pc_pk_diar_stream_open(w->diar, w->diar_latency, err, sizeof(err));
+	if (!w->attr_diar) {
+		PC_LOG_INFO("worker: streaming diarization unavailable (%s); using legacy labels",
+			    err[0] ? err : "unsupported runtime");
+		return 0;
+	}
+	InitializeCriticalSection(&w->attr_seg_lock);
+	InitializeCriticalSection(&w->attr_job_lock);
+	w->attr_active = 1;
+	InterlockedExchange(&w->attr_stop, 0);
+	w->attr_seg_count = 0;
+	w->attr_active_count = 0;
+	w->attr_job_count = 0;
+	w->attr_failure_logged = 0;
+	for (int i = 0; i < PC_SPEAKER_MAX; ++i)
+		w->model_bank[i] = -1;
+	w->attr_pcm_ring = pc_ring_create(ATTR_PCM_CAPACITY);
+	if (!w->attr_pcm_ring ||
+	    pc_roll_init(&w->attr_hist, (size_t)ATTR_HIST_SECONDS * TARGET_RATE) != 0) {
+		PC_LOG_INFO("worker: out of memory for attribution buffers; using legacy labels");
+		attr_shutdown(w);
+		return 0;
+	}
+	w->attr_thread = CreateThread(NULL, 0, attr_thread_main, w, 0, NULL);
+	if (!w->attr_thread) {
+		PC_LOG_INFO("worker: could not start attribution thread; using legacy labels");
+		attr_shutdown(w);
+		return 0;
+	}
+	PC_LOG_INFO("worker: async attribution active (streaming diarization, latency %d)",
+		    w->diar_latency);
+	return 1;
 }
 
 /* Opens the speaker encoder and loads the persisted bank. Failure is not fatal:
@@ -429,7 +775,7 @@ static void transcribe_segment(pc_worker *w)
 		return;
 	}
 
-	if (w->labels_enabled && w->diar) {
+	if (w->labels_enabled && w->diar && !w->attr_active) {
 		char json[8192];
 		pc_utterance utts[16];
 		int speakers = 0;
@@ -509,12 +855,14 @@ static void transcribe_segment(pc_worker *w)
 	if (pc_pk_transcribe(w->pk, w->segment, w->seg_len, TARGET_RATE, w->language, text,
 			     sizeof(text), err, sizeof(err)) == 0) {
 		if (*text) {
+			double start = w->seg_start_s;
+			double end = w->seg_start_s + (double)w->seg_len / TARGET_RATE;
+
 			w->transcribed++;
-			if (w->srt)
-				pc_srt_add(w->srt, w->seg_start_s,
-					   w->seg_start_s + (double)w->seg_len / TARGET_RATE, text);
-			push_line(w, text);
-			publish(w);
+			if (w->labels_enabled && w->diar && w->attr_active)
+				emit_attributed_line(w, text, start, end);
+			else
+				emit_line_with_label(w, text, "", start, end);
 			PC_LOG_INFO("worker: transcribed %.2fs -> %s", (double)w->seg_len / TARGET_RATE, text);
 		}
 		set_status(w, "listening (%llu lines)", (unsigned long long)w->transcribed);
@@ -716,211 +1064,56 @@ static void vad_process(pc_worker *w, const float *data, size_t n)
 /* ------------------------------------------------------------------------- */
 /* streaming (cache-aware EOU) helpers                                       */
 /* ------------------------------------------------------------------------- */
-static const char *json_skip_ws(const char *p)
+static void streaming_commit_line(pc_worker *w, const char *text, double start, double end)
 {
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
-		++p;
-	return p;
-}
-
-static int json_string(const char **pp, char *out, size_t out_len)
-{
-	const char *p = *pp;
-	size_t n = 0;
-
-	if (*p != '"')
-		return -1;
-	++p;
-	while (*p && *p != '"') {
-		char c = *p++;
-		if (c == '\\' && *p) {
-			char escaped = *p++;
-			c = (escaped == 'n' || escaped == 't' || escaped == 'r') ? ' ' : escaped;
-		}
-		if (n + 1 < out_len)
-			out[n++] = c;
-	}
-	if (*p == '"')
-		++p;
-	out[n] = '\0';
-	*pp = p;
-	return 0;
-}
-
-static void word_add(pc_worker *w, const char *text, float start, float end)
-{
-	size_t capacity = sizeof(w->words) / sizeof(w->words[0]);
-
-	if (w->word_count >= (int)capacity)
+	if (!text || !*text)
 		return;
-
-	snprintf(w->words[w->word_count].w, sizeof(w->words[0].w), "%s", text);
-	w->words[w->word_count].start = start;
-	w->words[w->word_count].end = end;
-	w->word_count++;
-}
-
-static void parse_words(pc_worker *w, const char *json)
-{
-	const char *p = strstr(json, "\"words\"");
-
-	if (!p)
-		return;
-	p = strchr(p, '[');
-	if (!p)
-		return;
-	++p;
-
-	for (;;) {
-		const char *start_key, *end_key;
-		char text[64];
-		float start = 0.0f, end = 0.0f;
-
-		p = strstr(p, "\"w\"");
-		if (!p)
-			break;
-		p = strchr(p, ':');
-		if (!p)
-			break;
-		p = json_skip_ws(p + 1);
-		if (json_string(&p, text, sizeof(text)) != 0)
-			break;
-
-		start_key = strstr(p, "\"start\"");
-		end_key = strstr(p, "\"end\"");
-		if (start_key)
-			start = (float)atof(strchr(start_key, ':') + 1);
-		if (end_key)
-			end = (float)atof(strchr(end_key, ':') + 1);
-
-		if (*text)
-			word_add(w, text, start, end);
-	}
-}
-
-static int json_has_eou(const char *json)
-{
-	const char *p = strstr(json, "\"eou\"");
-
-	if (!p)
-		return 0;
-	p = strchr(p, ':');
-	return p ? atoi(p + 1) != 0 : 0;
-}
-
-/* The acoustic end of the utterance, from "events":[{"type":"eou",...,"t":2.48}].
- * This is later than the last word's end, which is why committing on the word
- * end splits the trailing word into the next line. Returns -1 when absent. */
-static float json_eou_time(const char *json)
-{
-	const char *p = strstr(json, "\"type\":\"eou\"");
-
-	if (!p)
-		return -1.0f;
-	p = strstr(p, "\"t\"");
-	if (!p)
-		return -1.0f;
-	p = strchr(p, ':');
-	if (!p)
-		return -1.0f;
-	return (float)atof(p + 1);
+	if (w->labels_enabled && w->diar && w->attr_active)
+		emit_attributed_line(w, text, start, end);
+	else
+		emit_line_with_label(w, text, "", start, end);
+	w->transcribed++;
+	PC_LOG_INFO("worker: committed -> %s", text);
 }
 
 static void streaming_publish(pc_worker *w)
 {
-	size_t used = 0;
-	int i;
-
-	w->partial[0] = '\0';
-	for (i = 0; i < w->word_count; ++i) {
-		int n = snprintf(w->partial + used, sizeof(w->partial) - used, "%s%s",
-				 i ? " " : "", w->words[i].w);
-		if (n < 0 || (size_t)n >= sizeof(w->partial) - used)
-			break;
-		used += (size_t)n;
-	}
+	pc_stream_state_partial(&w->stream_state, w->partial, sizeof(w->partial));
 	publish(w);
 }
 
-/* Commit the words that belong to the utterance the <EOU> closed. The decoder
- * finalizes the last word up to ~1.5 s after the event, so commit only when a
- * word *past* the boundary appears; otherwise "…is" / "complete …" splits. */
-static void streaming_commit(pc_worker *w)
+static void stream_warmup(pc_worker *w)
 {
-	char line[2048];
-	size_t used = 0;
-	int split, i;
-	double now = (double)w->frames_out / TARGET_RATE;
-	int grace_expired = now >= (double)w->boundary + STREAM_EOU_GRACE_SECONDS;
+	float zeros[STREAM_WARMUP_FRAMES] = {0};
+	char err[256] = {0};
+	int i, ok = 1;
 
-	if (!w->have_boundary)
+	if (!w->stream)
 		return;
-
-	for (split = 0; split < w->word_count; ++split) {
-		if (w->words[split].end > w->boundary)
+	set_status(w, "warming up");
+	for (i = 0; i < STREAM_WARMUP_STEPS; ++i) {
+		if (pc_pk_stream_feed(w->stream, zeros, STREAM_WARMUP_FRAMES, w->json,
+				      sizeof(w->json), err, sizeof(err)) != 0) {
+			PC_LOG_INFO("worker: stream warm-up feed failed: %s",
+				    err[0] ? err : "unknown");
+			ok = 0;
 			break;
+		}
 	}
-	/* If no word past the boundary has arrived yet, normally wait so a
-	 * trailing word still finalized by the decoder stays on this line. After
-	 * the grace window, commit what is available instead of waiting for the
-	 * next utterance: at the end of a turn in silence that wait could last
-	 * until the next speech or the max-line flush. */
-	if (split <= 0) {
-		if (grace_expired)
-			w->have_boundary = 0;
+	if (ok && pc_pk_stream_reset(w->stream) == 0) {
+		PC_LOG_INFO("worker: stream warm-up complete");
 		return;
 	}
-	if (split >= w->word_count && !grace_expired)
-		return;
-	if (split > w->word_count)
-		split = w->word_count;
-
-	line[0] = '\0';
-	for (i = 0; i < split; ++i) {
-		int n = snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
-				 w->words[i].w);
-		if (n < 0 || (size_t)n >= sizeof(line) - used)
-			break;
-		used += (size_t)n;
+	if (ok)
+		PC_LOG_INFO("worker: stream reset unavailable; reopening stream after warm-up");
+	pc_pk_stream_close(w->stream);
+	w->stream = pc_pk_stream_open(w->pk, w->language);
+	if (!w->stream) {
+		PC_LOG_INFO("worker: could not reopen stream after warm-up; falling back to segmented mode");
+		w->streaming = 0;
+	} else {
+		PC_LOG_INFO("worker: stream warm-up complete (fresh stream)");
 	}
-
-	push_line(w, line);
-	w->transcribed++;
-	if (w->srt && split > 0)
-		pc_srt_add(w->srt, w->words[0].start, w->words[split - 1].end, line);
-	PC_LOG_INFO("worker: committed -> %s", line);
-	memmove(&w->words[0], &w->words[split],
-		(size_t)(w->word_count - split) * sizeof(w->words[0]));
-	w->word_count -= split;
-	w->have_boundary = 0;
-	streaming_publish(w);
-}
-
-static void streaming_flush(pc_worker *w)
-{
-	char line[2048];
-	size_t used = 0;
-	int i;
-
-	if (w->word_count <= 0)
-		return;
-
-	line[0] = '\0';
-	for (i = 0; i < w->word_count; ++i) {
-		int n = snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
-				 w->words[i].w);
-		if (n < 0 || (size_t)n >= sizeof(line) - used)
-			break;
-		used += (size_t)n;
-	}
-	push_line(w, line);
-	w->transcribed++;
-	if (w->srt && w->word_count > 0)
-		pc_srt_add(w->srt, w->words[0].start, w->words[w->word_count - 1].end, line);
-	w->word_count = 0;
-	w->have_boundary = 0;
-	w->partial[0] = '\0';
-	publish(w);
 }
 
 static void notify_pane(pc_worker *w)
@@ -953,20 +1146,30 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 	w->stream = pc_pk_stream_open(w->pk, w->language);
 	w->streaming = w->stream != NULL;
+	w->stream_caps = pc_pk_stream_caps(w->pk);
+	w->stream_flushes_word = (w->stream_caps & PC_PK_STREAM_CAP_EOU_FLUSHES_WORD) != 0;
 	if (w->streaming) {
-		set_status(w, "waiting for speech");
-		PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
+		PC_LOG_INFO("worker: streaming caps=0x%x eou_word_flush=%d", w->stream_caps,
+			    w->stream_flushes_word);
+		stream_warmup(w);
+		if (w->streaming) {
+			pc_stream_state_init(&w->stream_state, w->stream_flushes_word);
+			set_status(w, "waiting for speech");
+			PC_LOG_INFO("worker: streaming session opened (cache-aware EOU model)");
+		}
 	} else {
 		PC_LOG_INFO("worker: model is not cache-aware; segmented mode");
 	}
 
 	diar_open(w);
 	identity_open(w);
+	attr_start(w);
 
-	/* A streaming model gets attribution from the SAS stream, which replaces
-	 * the EOU session because labels must advance with the words. A segmented
-	 * model keeps its own segmentation and attributes each finished segment. */
-	if (w->labels_enabled && w->diar && w->streaming) {
+	/* Older runtimes without the streaming diarization API fall back to SAS
+	 * (streaming) or combined transcribe+diarize (segmented); with the async
+	 * attribution path the EOU text stream stays active and labels resolve
+	 * asynchronously. */
+	if (w->labels_enabled && w->diar && w->streaming && !w->attr_active) {
 		char err[256] = {0};
 
 		pc_pk_stream_close(w->stream);
@@ -1004,11 +1207,12 @@ static DWORD WINAPI worker_main(LPVOID param)
 	w->resampler = audio_resampler_create(&dst, &src);
 	if (!w->resampler) {
 		set_status(w, "could not create the 16 kHz resampler");
+		attr_shutdown(w);
 		notify_pane(w);
 		return 0;
 	}
 
-	if (w->labels_enabled && w->diar) {
+	if (w->labels_enabled && w->diar && !w->attr_active) {
 		pc_roll_init(&w->diar_ring, (size_t)DIA_CONTEXT_SECONDS * TARGET_RATE);
 		w->diar_buf = malloc((size_t)DIA_CONTEXT_SECONDS * TARGET_RATE * sizeof(float));
 	}
@@ -1019,15 +1223,30 @@ static DWORD WINAPI worker_main(LPVOID param)
 	w->segment = malloc(SEGMENT_MAX * sizeof(float));
 	if (!w->in_buf || !w->segment) {
 		set_status(w, "out of memory");
+		attr_shutdown(w);
 		notify_pane(w);
 		return 0;
 	}
 	(void)max_out;
 
+	{
+		size_t before = pc_ring_available(w->ring);
+		size_t keep = (size_t)((double)w->source_rate * STARTUP_KEEP_SECONDS);
+
+		pc_ring_keep_latest(w->ring, keep);
+		if (before > pc_ring_available(w->ring))
+			PC_LOG_INFO("worker: trimmed startup audio backlog %llu -> %llu frames",
+				    (unsigned long long)before,
+				    (unsigned long long)pc_ring_available(w->ring));
+	}
+
 	if (w->sas_mode)
 		snprintf(w->mode, sizeof(w->mode), "speaker-attributed streaming");
 	else if (w->streaming)
-		snprintf(w->mode, sizeof(w->mode), "streaming (EOU)");
+		snprintf(w->mode, sizeof(w->mode), "%s",
+			 (w->labels_enabled && w->diar && w->attr_active)
+				 ? "streaming (EOU) + labels"
+				 : "streaming (EOU)");
 	else
 		snprintf(w->mode, sizeof(w->mode), "segmented%s%s", w->vad ? " + VAD" : "",
 			 (w->labels_enabled && w->diar) ? " + labels" : "");
@@ -1044,7 +1263,10 @@ static DWORD WINAPI worker_main(LPVOID param)
 
 		got = (uint32_t)pc_ring_read(w->ring, w->in_buf, READ_CHUNK);
 		if (!got) {
-			Sleep(10);
+			if (w->wake_event)
+				WaitForSingleObject(w->wake_event, 50);
+			else
+				Sleep(1);
 			continue;
 		}
 
@@ -1057,6 +1279,18 @@ static DWORD WINAPI worker_main(LPVOID param)
 		w->frames_out += out_frames;
 		w->last_audio_ms = GetTickCount64();
 		w->loops++;
+		if (w->attr_active) {
+			if (w->attr_hist.data)
+				pc_roll_append(&w->attr_hist, (const float *)planes[0], out_frames);
+			if (w->attr_pcm_ring) {
+				size_t accepted = pc_ring_write(w->attr_pcm_ring,
+								(const float *)planes[0], out_frames);
+				if (accepted < out_frames && !w->attr_failure_logged) {
+					w->attr_failure_logged = 1;
+					PC_LOG_INFO("worker: attribution audio queue full; diarization is falling behind");
+				}
+			}
+		}
 		if (w->loops == 1) {
 			const float *first = (const float *)planes[0];
 			PC_LOG_INFO("worker: first block in[0..3]=%.4f %.4f %.4f %.4f out[0..3]=%.4f %.4f %.4f %.4f",
@@ -1069,7 +1303,8 @@ static DWORD WINAPI worker_main(LPVOID param)
 			ULONGLONG idle_ms = GetTickCount64() - w->last_audio_ms;
 			PC_LOG_INFO("worker: in=%llus out=%llus words=%d lines=%llu dropped=%llu idle=%llus",
 				    (unsigned long long)(w->frames_in / (uint64_t)w->source_rate),
-				    (unsigned long long)(w->frames_out / TARGET_RATE), w->word_count,
+				    (unsigned long long)(w->frames_out / TARGET_RATE),
+				    w->stream_state.word_count,
 				    (unsigned long long)w->transcribed,
 				    (unsigned long long)pc_ring_dropped(w->ring),
 				    (unsigned long long)(idle_ms / 1000));
@@ -1124,38 +1359,40 @@ static DWORD WINAPI worker_main(LPVOID param)
 				set_status(w, "%s", err);
 			}
 		} else if (w->streaming) {
-			char err[256];
+			const float *pcm = (const float *)planes[0];
+			size_t off = 0;
 
-			if (pc_pk_stream_feed(w->stream, (const float *)planes[0], out_frames,
-					      w->json, sizeof(w->json), err, sizeof(err)) == 0) {
-				parse_words(w, w->json);
-				if (json_has_eou(w->json)) {
-					float boundary = json_eou_time(w->json);
-					float word_end = 0.0f;
-					int i;
-					for (i = 0; i < w->word_count; ++i) {
-						if (w->words[i].end > word_end)
-							word_end = w->words[i].end;
-					}
-					if (boundary < word_end)
-						boundary = word_end;
-					w->boundary = boundary > 0.0f ? boundary : 1e9f;
-					w->have_boundary = 1;
+			while (off < out_frames) {
+				size_t take = out_frames - off;
+				char err[256] = {0};
+				char line[2048];
+				double start = 0.0, end = 0.0;
+				int rc;
+
+				if (take > STREAM_FEED_FRAMES)
+					take = STREAM_FEED_FRAMES;
+				InterlockedExchange(&w->main_inference, 1);
+				rc = pc_pk_stream_feed(w->stream, pcm + off, take, w->json,
+						       sizeof(w->json), err, sizeof(err));
+				InterlockedExchange(&w->main_inference, 0);
+				off += take;
+				if (rc != 0) {
+					set_status(w, "%s", err);
+					break;
 				}
-				streaming_commit(w);
-
-				/* Nonstop speech may never produce <EOU>; cut the line at the
-				 * configured maximum so captions (and SRT cues) keep moving. */
-				if (w->word_count > 0) {
+				{
 					double now = (double)w->frames_out / TARGET_RATE;
-					if (now - (double)w->words[0].start >=
-					    (double)w->segment_max / TARGET_RATE)
-						streaming_flush(w);
-				}
 
-				streaming_publish(w);
-			} else {
-				set_status(w, "%s", err);
+					pc_stream_state_feed(&w->stream_state, w->json, now);
+					while (pc_stream_state_take_eou_line(&w->stream_state, line,
+									    sizeof(line), &start, &end))
+						streaming_commit_line(w, line, start, end);
+					while (pc_stream_state_take_max_line(&w->stream_state, now,
+									    w->segment_max / TARGET_RATE,
+									    line, sizeof(line), &start, &end))
+						streaming_commit_line(w, line, start, end);
+					streaming_publish(w);
+				}
 			}
 		} else {
 			if (w->diar_ring.data)
@@ -1201,11 +1438,20 @@ static DWORD WINAPI worker_main(LPVOID param)
 	}
 
 	if (w->streaming) {
-		char err[256];
+		char err[256] = {0};
+		char line[2048];
+		double start = 0.0, end = 0.0;
+		double now = (double)w->frames_out / TARGET_RATE;
 
 		if (pc_pk_stream_finalize(w->stream, w->json, sizeof(w->json), err, sizeof(err)) == 0) {
-			parse_words(w, w->json);
-			streaming_flush(w);
+			pc_stream_state_feed(&w->stream_state, w->json, now);
+			while (pc_stream_state_take_eou_line(&w->stream_state, line, sizeof(line),
+							     &start, &end))
+				streaming_commit_line(w, line, start, end);
+			if (pc_stream_state_take_final_line(&w->stream_state, now, line, sizeof(line),
+							   &start, &end))
+				streaming_commit_line(w, line, start, end);
+			streaming_publish(w);
 		}
 		pc_pk_stream_close(w->stream);
 		w->stream = NULL;
@@ -1222,6 +1468,7 @@ static DWORD WINAPI worker_main(LPVOID param)
 		transcribe_segment(w);
 	}
 
+	attr_shutdown(w);
 	if (w->diar) {
 		pc_pk_diar_close(w->diar);
 		w->diar = NULL;
@@ -1280,6 +1527,7 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 	w->allow_device_reset = config->allow_device_reset;
 	w->notify = config->notify;
 	w->notify_user = config->notify_user;
+	w->wake_event = (HANDLE)config->wake_event;
 	snprintf(w->text_name, sizeof(w->text_name), "%s",
 		 config->text_name ? config->text_name : "");
 	snprintf(w->srt_path, sizeof(w->srt_path), "%s", config->srt_path ? config->srt_path : "");
@@ -1299,12 +1547,14 @@ pc_worker *pc_worker_start(pc_ring *ring, int source_rate, const pc_worker_confi
 		else
 			PC_LOG_INFO("worker: could not open %s for writing", w->srt_path);
 	}
+	w->publisher = pc_publisher_create(w->text_name);
 	set_status(w, "starting");
 
 	InterlockedIncrement(&g_active_workers);
 	w->thread = CreateThread(NULL, 0, worker_main, w, 0, NULL);
 	if (!w->thread) {
 		InterlockedDecrement(&g_active_workers);
+		pc_publisher_destroy(w->publisher);
 		free(w);
 		return NULL;
 	}
@@ -1317,9 +1567,16 @@ void pc_worker_stop(pc_worker *w)
 		return;
 
 	InterlockedExchange(&w->stop, 1);
+	if (w->wake_event)
+		SetEvent(w->wake_event);
 	if (w->thread) {
 		WaitForSingleObject(w->thread, 5000);
 		CloseHandle(w->thread);
+	}
+	attr_shutdown(w);
+	if (w->publisher) {
+		pc_publisher_destroy(w->publisher);
+		w->publisher = NULL;
 	}
 
 	pc_pk_close(w->pk);
@@ -1413,6 +1670,17 @@ int pc_worker_speaker_merge(pc_worker *w, int source, int target)
 		return -1;
 	EnterCriticalSection(&w->bank_lock);
 	if (pc_bank_merge(&w->bank, source, target) == 0) {
+		int target_new = target < source ? target : target - 1;
+
+		for (int i = 0; i < PC_SPEAKER_MAX; ++i) {
+			int m = w->model_bank[i];
+
+			if (m == source)
+				m = target_new;
+			else if (source < m)
+				m--;
+			w->model_bank[i] = m;
+		}
 		pc_bank_save(&w->bank, w->bank_path);
 		w->speakers_seen = w->bank.count;
 		rc = 0;

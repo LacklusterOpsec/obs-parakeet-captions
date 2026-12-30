@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "parakeet-api.h"
+#include "parakeet-attrib.h"
 
 static int failures;
 
@@ -149,6 +150,36 @@ int main(void)
 			CHECK(strstr(out, "\"speaker\"") != NULL, "no speaker field");
 		} else {
 			CHECK(0, err);
+		}
+
+		/* 1.2b streaming diarization wrapper */
+		{
+			pc_pk_diar_stream *ds = pc_pk_diar_stream_open(diar, 2, err, sizeof(err));
+			CHECK(ds != NULL, err);
+			if (ds) {
+				int total_ended = 0;
+				for (off = 0; off < frames; off += 4800) {
+					size_t n = frames - off < 4800 ? frames - off : 4800;
+					pc_diar_segment segs[32], active[32];
+					int nseg = 0, na = 0;
+
+					if (pc_pk_diar_stream_feed(ds, pcm + off, n, (off + n) >= frames,
+								   segs, 32, &nseg, err, sizeof(err)) != 0) {
+						CHECK(0, err);
+						break;
+					}
+					total_ended += nseg;
+					if (pc_pk_diar_stream_active(ds, active, 32, &na, err,
+								     sizeof(err)) != 0) {
+						CHECK(0, err);
+						break;
+					}
+				}
+				printf("diar stream: %d ended segments, time %.2fs\n", total_ended,
+				       (double)pc_pk_diar_stream_time(ds));
+				CHECK(total_ended > 0, "streaming diarization produced no segments");
+				pc_pk_diar_stream_close(ds);
+			}
 		}
 
 		/* 1.3 speaker-attributed streaming */

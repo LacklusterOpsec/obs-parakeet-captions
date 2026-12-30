@@ -119,6 +119,23 @@ void pc_ring_discard(pc_ring *ring)
 	atomic_store_explicit(&ring->dropped, 0, memory_order_relaxed);
 }
 
+void pc_ring_keep_latest(pc_ring *ring, size_t keep_frames)
+{
+	uint64_t write, read, new_read;
+
+	if (!ring)
+		return;
+	write = atomic_load_explicit(&ring->write_index, memory_order_acquire);
+	read = atomic_load_explicit(&ring->read_index, memory_order_relaxed);
+	if (write <= read)
+		return;
+	if ((uint64_t)(write - read) <= (uint64_t)keep_frames)
+		return;
+	new_read = write - (uint64_t)keep_frames;
+	if (new_read > read)
+		atomic_store_explicit(&ring->read_index, new_read, memory_order_release);
+}
+
 size_t pc_ring_available(const pc_ring *ring)
 {
 	uint64_t write, read;

@@ -1,5 +1,5 @@
 /*
- * speaker-bank-test.c - matching, enrolment, rename/merge and persistence.
+ * speaker-bank-test.c - matching, enrollment, rename/merge and persistence.
  */
 
 #include <stdio.h>

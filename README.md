@@ -18,7 +18,7 @@ recordings and accessibility without sending audio anywhere.
 > downloads models from inside OBS. The runtime is bundled, so it coexists with
 > other plugins that ship `ggml.dll`.
 >
-> **Tested on:** Windows 11 x64, OBS Studio 33.0.3, NVIDIA GeForce RTX 5060 Ti
+> **Tested on:** Windows 11 x64, OBS Studio 33.0.3 and 33.1.0, NVIDIA GeForce RTX 5060 Ti
 > and Intel Graphics, with the CUDA 13.5.1, CUDA 12.9.2 and Vulkan runtime
 > variants (including the compute-device picker on `CUDA0`, `Vulkan0` and
 > `Vulkan1`).
@@ -96,7 +96,7 @@ Developers building locally: see [Build from source](#build-from-source-develope
 | What | Needed for | Notes |
 | --- | --- | --- |
 | Windows 10/11 x64 | use + build | verified on Windows 11 |
-| OBS Studio 33.0.3 | use + build | pinned; a different major needs a rebuild |
+| OBS Studio 33.0.3 | use + build | pinned for builds; 33.1.0 also smoke-tested. A different major needs a rebuild |
 | GPU | required for live captions | NVIDIA GPU for the CUDA variants, or any Vulkan-capable NVIDIA / AMD / Intel GPU for the Vulkan variant. The CPU fallback is for troubleshooting only and is not fast enough for live captions; see below |
 | GPU driver | GPU use | CUDA 13.x (R580+) for `cuda13.5`, CUDA 12.x (Windows 528.33+) for `cuda12.9`, or a Vulkan 1.3-capable driver for `vulkan`; see [GPU compatibility](#cuda-compatibility) |
 | Visual Studio 2022 Build Tools | **build only** | MSVC x64 + Windows SDK 10.0.26100 |
@@ -237,18 +237,27 @@ q8_0 is the better choice on this GPU. The worker log line
 keeping up: `dropped` should stay constant during a session, and `in`/`out`
 should track wall-clock seconds. If captions feel late:
 
-- Check the **Active device** row in the filter properties: it should name a GPU
-  (`CUDA0`, `Vulkan0`, …), and the OBS log records `worker: model loaded (…
-  device=CUDA0)` or similar. CPU is a troubleshooting fallback only and is not
-  fast enough for live captions.
-- Avoid running several transcription plugins on the GPU at once (for example
-  LocalVocal Whisper filters alongside Parakeet); they contend for VRAM/GPU.
-- Lower **Max line length** (2–3 s) when speech is continuous, so lines roll
-  over sooner instead of waiting for the default 6 s flush.
-- A restarted worker discards stale audio queued for the previous model; after
-  a model switch the first words come from new audio, not the old backlog.
-- The streaming commit waits up to 1.2 s after an `<EOU>` for a trailing word,
-  then commits rather than waiting for the next utterance.
+- Check the **Active device** row in the filter properties: it should name a
+  discrete GPU (`CUDA0`, `Vulkan0`, …) when available, and the OBS log records
+  `worker: model loaded (… device=CUDA0)` or similar. CPU is a troubleshooting
+  fallback only and is not fast enough for live captions; an integrated GPU is
+  also slower than a discrete one.
+- Avoid running several transcription plugins or several Parakeet filters on
+  the GPU at once: each Parakeet filter loads its own model copy and workers
+  contend for one GPU backend/VRAM.
+- **Max line length** defaults to **3 s** for new filters (existing saved
+  values stay unchanged). Lower it to 2 s when speech is continuous so lines
+  roll over sooner.
+- A restarted worker discards stale audio queued for the previous model and
+  trims startup backlog to the most recent ~0.5 s after model load/warm-up, so
+  after a model switch the first words come from recent audio.
+- Streaming partials include the currently open word as soon as the runtime
+  emits its tokens; an `<EOU>` commits the line immediately with the trailing
+  word included rather than waiting out a fixed grace period. Stream sessions
+  are pre-warmed after model load to move one-time graph/cache setup out of the
+  first live utterance.
+- Caption text updates are coalesced on the UI thread so slow text rendering
+  does not stall audio feeding.
 
 </details>
 
@@ -414,6 +423,14 @@ plugin segments on the model instead:
 Enable **Speaker labels** and set **Diarization model** (or use the bundle's
 `diar` component). Captions are prefixed `Speaker N: …`.
 
+> **Speaker labels add compute and attribution latency.** Streaming models keep
+> the low-latency EOU text path active; diarization and speaker identity run
+> asynchronously and may resolve a line after it commits, leaving that line
+> unlabelled rather than delaying text or rewriting caption/SRT history.
+> Segmented models transcribe each finished segment once and attribute it from
+> incremental diarization instead of re-transcribing a 15 s context window per
+> line. Leave **Speaker labels** off for the fastest live captions.
+
 Identity comes from the **speaker encoder**, not from the model's diarization
 index: each utterance's audio is embedded and matched against a bank of voices,
 so a label follows the person even when the model renumbers speakers. The
@@ -429,10 +446,15 @@ labels at all (0 of 36 cues), so use an encoder for conversations.
 - **Short utterances** (under 0.5 s) are not embedded; they continue the current
   turn when the gap is under 1.5 s and are otherwise left unlabelled rather than
   borrowing a model index.
-- **Streaming models** use `sas_stream_*` with **Speaker label latency**
-  (`very low` = 0.64 s by default). **Segmented models** attribute each finished
-  segment with `transcribe_and_diarize_json` over a **15 s context window**,
-  emitting only the new audio.
+- **Streaming models** keep the EOU stream for text and run streaming
+  diarization plus speaker embedding on a separate attribution path; **Speaker
+  label latency** (`very low` = 0.64 s by default) tunes diarization input
+  latency/cost. Lines whose speaker is not resolved by commit time stay
+  unlabelled, and later lines use the resolved identity. **Segmented models**
+  transcribe the finished segment once and look up its speaker from the same
+  continuous diarization stream, avoiding per-segment 15 s ASR re-transcription.
+  Older runtime DLLs without streaming diarization fall back to
+  `sas_stream_*` / `transcribe_and_diarize_json`.
 - Consecutive utterances from the same speaker with a gap under **1.5 s** extend
   the previous line instead of repeating the label.
 - Labels stay off until a **second distinct voice** is enrolled, so a monologue
@@ -511,6 +533,9 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
 
 - Speaker-label fields (diarization model, speaker encoder, threshold, latency)
   are disabled until **Speaker labels** is ticked, and say they are optional.
+  The group warns that speaker labels add compute/attribution latency, that
+  streaming text keeps EOU cadence and may commit unlabelled before attribution
+  resolves, and that leaving labels off is fastest.
 - Sliders state their range in the label ("Caption lines (1-5)", "SRT offset
   (seconds, -30 to 30)").
 - Optional paths say what blank does: **parakeet.dll** uses the bundled runtime,
@@ -520,16 +545,20 @@ The filter's properties are grouped by purpose: **Model**, **Captioning**,
 - **Compute device** in the **Model** group lists `Auto (first GPU)`, every GPU
   the loaded runtime reports (`CUDA0 — …` for CUDA; `Vulkan0 — …`,
   `Vulkan1 — …` for Vulkan), and **CPU (slow fallback, not for live captions)**
-  last. The **Active device** row shows the device the worker actually loaded
-  (for example `Active device: CUDA0`) and updates by itself when an open pane
-  finishes a worker restart. Changing the dropdown restarts this filter's
-  worker on the new device when no other Parakeet filter is active; if another
-  Parakeet filter is using the runtime, restart OBS to apply the saved choice.
-  Selecting CPU turns both the hint and Active device row into a warning that
-  the CPU fallback is not fast enough for live captions.
+  last. **Auto** prefers the first discrete GPU (`gpu`) and uses an integrated
+  GPU (`igpu`) only when no discrete GPU is reported. The **Active device** row
+  shows the device the worker actually loaded (for example
+  `Active device: CUDA0`) and updates by itself when an open pane finishes a
+  worker restart. Changing the dropdown restarts this filter's worker on the
+  new device when no other Parakeet filter is active; if another Parakeet filter
+  is using the runtime, restart OBS to apply the saved choice. Selecting CPU or
+  an integrated GPU turns the hint and Active device row into warning text
+  (CPU is not fast enough for live captions; a discrete GPU is faster than an
+  iGPU).
 - **Status** is four labelled rows: `Capture:` (● Active (source) / ○
-  Inactive), `Mode:` (streaming (EOU), speaker-attributed streaming, or
-  segmented with + VAD / + labels), `Status:` (the worker's state) and
+  Inactive), `Mode:` (streaming (EOU), streaming (EOU) + labels,
+  speaker-attributed streaming fallback, or segmented with + VAD / + labels),
+  `Status:` (the worker's state) and
   `Download:` (Idle, Running with MB and %, Cancelled … resumable, Done, or
   Failed with the reason). In the Status group only failures use warning/error
   colour; the Compute device warning is described above. Internal ABI versions

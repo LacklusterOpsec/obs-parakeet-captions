@@ -42,6 +42,7 @@ struct caption_filter {
 	uint64_t callbacks;   /* audio callbacks seen */
 	uint64_t frames_seen; /* audio frames seen */
 	pc_ring *ring;        /* audio handoff to the transcription worker */
+	HANDLE wake_event;    /* auto-reset event signalled by the audio callback */
 	float *scratch;       /* preallocated downmix buffer (audio thread) */
 	pc_worker *worker;    /* null until activate */
 	char model_path[512];
@@ -79,7 +80,7 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "device", "");
 	obs_data_set_default_string(settings, "language", "en");
 	obs_data_set_default_int(settings, "caption_lines", 3);
-	obs_data_set_default_int(settings, "max_segment_seconds", 6);
+	obs_data_set_default_int(settings, "max_segment_seconds", 3);
 	obs_data_set_default_string(settings, "srt_path", "");
 	obs_data_set_default_string(settings, "model_component", "");
 	obs_data_set_default_string(settings, "model_download", "");
@@ -155,13 +156,39 @@ static void filter_start_worker(struct caption_filter *f)
 	text_name = f->text_source ? obs_source_get_name(f->text_source) : f->text_name;
 	{
 		pc_worker_config config = {0};
+		char effective_device[48] = "";
 
+		if (f->device[0]) {
+			snprintf(effective_device, sizeof(effective_device), "%s", f->device);
+		} else {
+			pc_pk_device devs[32];
+			int count = pc_pk_devices(library, devs, 32);
+			int i;
+
+			for (i = 0; i < count; ++i) {
+				if (strcmp(devs[i].type, "gpu") == 0) {
+					snprintf(effective_device, sizeof(effective_device), "%s",
+						 devs[i].name);
+					break;
+				}
+			}
+			if (!effective_device[0]) {
+				for (i = 0; i < count; ++i) {
+					if (strcmp(devs[i].type, "igpu") == 0) {
+						snprintf(effective_device, sizeof(effective_device),
+							 "%s", devs[i].name);
+						break;
+					}
+				}
+			}
+		}
 		config.library_path = library;
 		config.model_path = f->model_path;
-		config.device = f->device;
+		config.device = effective_device;
 		config.allow_device_reset = pc_worker_active_count() == 0 ? 1 : 0;
 		config.notify = filter_notify_properties;
 		config.notify_user = f;
+		config.wake_event = f->wake_event;
 		config.language = f->language;
 		config.text_name = text_name;
 		config.srt_path = f->srt_path;
@@ -258,6 +285,7 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 	if (!parent)
 		PC_LOG_INFO("filter id=%s created before it has a parent source", f->id);
 
+	f->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
 	f->ring = pc_ring_create(TAP_CAPACITY_FRAMES);
 	f->scratch = bmalloc(TAP_SCRATCH_FRAMES * sizeof(float));
 	if (!f->ring || !f->scratch) {
@@ -266,6 +294,10 @@ static void *filter_create(obs_data_t *settings, obs_source_t *source)
 		f->ring = NULL;
 		bfree(f->scratch);
 		f->scratch = NULL;
+		if (f->wake_event) {
+			CloseHandle(f->wake_event);
+			f->wake_event = NULL;
+		}
 	}
 
 	PC_LOG_INFO("filter created id=%s source=%s", f->id, f->source_name);
@@ -297,6 +329,10 @@ static void filter_destroy(void *data)
 
 	filter_clear_text(f);
 	filter_stop_worker(f);
+	if (f->wake_event) {
+		CloseHandle(f->wake_event);
+		f->wake_event = NULL;
+	}
 	pc_ring_destroy(f->ring);
 	bfree(f->scratch);
 	bfree(f->source_name);
@@ -487,7 +523,8 @@ static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *au
 				shifted[c] = planes[c] ? planes[c] + off : NULL;
 
 			pc_downmix(f->scratch, shifted, channels, n);
-			pc_ring_write(f->ring, f->scratch, n);
+			if (pc_ring_write(f->ring, f->scratch, n) > 0 && f->wake_event)
+				SetEvent(f->wake_event);
 			off += n;
 		}
 	}
@@ -653,30 +690,90 @@ static bool device_is_cpu(const char *name)
 	return name && _stricmp(name, "cpu") == 0;
 }
 
-static void device_hint_update(obs_properties_t *props, bool cpu_selected)
+static int device_type_is(const char *lib, const char *name, const char *want)
+{
+	pc_pk_device devs[32];
+	int count, i;
+
+	if (!lib || !name || !*name)
+		return 0;
+	count = pc_pk_devices(lib, devs, 32);
+	for (i = 0; i < count; ++i)
+		if (strcmp(devs[i].name, name) == 0)
+			return strcmp(devs[i].type, want) == 0;
+	return 0;
+}
+
+static int auto_targets_igpu(const char *lib)
+{
+	pc_pk_device devs[32];
+	int count = pc_pk_devices(lib, devs, 32);
+	int has_igpu = 0, i;
+
+	for (i = 0; i < count; ++i) {
+		if (strcmp(devs[i].type, "gpu") == 0)
+			return 0;
+		if (strcmp(devs[i].type, "igpu") == 0)
+			has_igpu = 1;
+	}
+	return has_igpu;
+}
+
+static const char *device_hint_key(const char *lib, const char *selected, pc_severity *sev)
+{
+	if (device_is_cpu(selected)) {
+		if (sev)
+			*sev = PC_SEV_WARNING;
+		return "DeviceHintCpu";
+	}
+	if (selected && *selected) {
+		if (device_type_is(lib, selected, "igpu")) {
+			if (sev)
+				*sev = PC_SEV_WARNING;
+			return "DeviceHintIgpu";
+		}
+	} else if (auto_targets_igpu(lib)) {
+		if (sev)
+			*sev = PC_SEV_WARNING;
+		return "DeviceHintIgpu";
+	}
+	if (sev)
+		*sev = PC_SEV_NORMAL;
+	return "DeviceHint";
+}
+
+static void device_hint_update(obs_properties_t *props, const char *lib, const char *selected)
 {
 	obs_property_t *hint = find_prop(props, "device_hint");
+	pc_severity sev;
+	const char *key;
 
 	if (!hint)
 		return;
-	obs_property_set_description(hint,
-				     obs_module_text(cpu_selected ? "DeviceHintCpu" : "DeviceHint"));
-	obs_property_text_set_info_type(hint, cpu_selected ? OBS_TEXT_INFO_WARNING
-							  : OBS_TEXT_INFO_NORMAL);
+	key = device_hint_key(lib, selected, &sev);
+	obs_property_set_description(hint, obs_module_text(key));
+	obs_property_text_set_info_type(hint, sev == PC_SEV_WARNING ? OBS_TEXT_INFO_WARNING
+								: OBS_TEXT_INFO_NORMAL);
 }
 
-static pc_severity device_active_text(const struct caption_filter *f, char *out, size_t len)
+static pc_severity device_active_text(struct caption_filter *f, char *out, size_t len)
 {
 	const char *cur = (f && f->worker) ? pc_worker_device(f->worker) : "";
+	const char *lib = f ? filter_resolve_library(f) : "";
 	bool cpu_active = device_is_cpu(cur);
+	bool igpu_active = !cpu_active && cur && *cur && device_type_is(lib, cur, "igpu");
 
-	if (cur && *cur)
-		snprintf(out, len,
-			 obs_module_text(cpu_active ? "DeviceActiveCpu" : "DeviceActive"),
-			 cpu_active ? "CPU" : cur);
-	else
+	if (cur && *cur) {
+		if (cpu_active)
+			snprintf(out, len, obs_module_text("DeviceActiveCpu"), "CPU");
+		else if (igpu_active)
+			snprintf(out, len, obs_module_text("DeviceActiveIgpu"), cur);
+		else
+			snprintf(out, len, obs_module_text("DeviceActive"), cur);
+	} else {
 		snprintf(out, len, "%s", obs_module_text("DeviceActiveNone"));
-	return cpu_active ? PC_SEV_WARNING : PC_SEV_NORMAL;
+	}
+	return (cpu_active || igpu_active) ? PC_SEV_WARNING : PC_SEV_NORMAL;
 }
 
 /* Refresh the hint and active-device rows in place: OBS re-renders the
@@ -684,8 +781,9 @@ static pc_severity device_active_text(const struct caption_filter *f, char *out,
 static bool device_modified(void *priv, obs_properties_t *props, obs_property_t *property,
 			    obs_data_t *settings)
 {
-	const struct caption_filter *f = priv;
+	struct caption_filter *f = priv;
 	const char *selected = settings ? obs_data_get_string(settings, "device") : NULL;
+	const char *lib = f ? filter_resolve_library(f) : "";
 	obs_property_t *active;
 	char text[240];
 	pc_severity sev;
@@ -694,7 +792,7 @@ static bool device_modified(void *priv, obs_properties_t *props, obs_property_t 
 
 	if (!selected)
 		selected = (f && f->settings) ? obs_data_get_string(f->settings, "device") : "";
-	device_hint_update(props, device_is_cpu(selected));
+	device_hint_update(props, lib, selected);
 
 	active = find_prop(props, "device_active");
 	if (active) {
@@ -755,14 +853,12 @@ static obs_properties_t *filter_get_properties(void *data)
 						      ? obs_data_get_string(f->settings, "device")
 						      : "";
 			bool current_found;
-			bool cpu_selected;
 			pc_pk_device devs[32];
 			int count, i;
 
 			if (!current)
 				current = "";
 			current_found = !*current || device_is_cpu(current);
-			cpu_selected = device_is_cpu(current);
 			obs_property_list_add_string(device, obs_module_text("DeviceAuto"), "");
 			count = pc_pk_devices(lib, devs, 32);
 			for (i = 0; i < count; ++i) {
@@ -787,9 +883,12 @@ static obs_properties_t *filter_get_properties(void *data)
 				obs_property_list_add_string(device, current, current);
 			obs_property_set_long_description(device, obs_module_text("DeviceHelp"));
 			obs_property_set_modified_callback2(device, device_modified, f);
-			add_info(g, "device_hint",
-				 obs_module_text(cpu_selected ? "DeviceHintCpu" : "DeviceHint"),
-				 cpu_selected ? PC_SEV_WARNING : PC_SEV_NORMAL);
+			{
+				pc_severity hint_sev;
+				const char *hint_key = device_hint_key(lib, current, &hint_sev);
+
+				add_info(g, "device_hint", obs_module_text(hint_key), hint_sev);
+			}
 			{
 				char active[240];
 				pc_severity sev = device_active_text(f, active, sizeof(active));
@@ -852,6 +951,8 @@ static obs_properties_t *filter_get_properties(void *data)
 		labels = obs_properties_add_bool(g, "labels_enabled",
 						 obs_module_text("LabelsEnabled"));
 		obs_property_set_modified_callback(labels, labels_modified);
+		add_info(g, "labels_latency_hint", obs_module_text("LabelsLatencyHint"),
+			 PC_SEV_WARNING);
 
 		diar = obs_properties_add_path(g, "diar_path", obs_module_text("DiarPath"),
 					       OBS_PATH_FILE, obs_module_text("ModelFilter"),

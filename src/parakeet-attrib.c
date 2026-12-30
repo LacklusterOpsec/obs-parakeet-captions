@@ -7,6 +7,7 @@
  */
 
 #include "parakeet-api.h"
+#include "parakeet-attrib.h"
 
 #include <windows.h>
 
@@ -28,6 +29,19 @@ typedef char *(*vad_feed_fn)(void *, const float *, int, int);
 typedef void (*vad_free_fn)(void *);
 
 typedef char *(*tnd_json_fn)(void *, void *, const float *, int, int);
+
+typedef void *(*diar_stream_begin_fn)(void *, int);
+typedef int (*diar_stream_feed_fn)(void *, const float *, int, int, void **, int *);
+typedef int (*diar_stream_active_fn)(void *, void **, int *);
+typedef void (*diar_stream_free_fn)(void *);
+typedef void (*free_diar_segs_fn)(void *);
+typedef float (*diar_stream_time_fn)(void *);
+
+typedef struct parakeet_diar_segment {
+	int speaker;
+	float start;
+	float end;
+} parakeet_diar_segment;
 
 typedef void *(*sas_begin_fn)(void *, void *, int);
 typedef int (*sas_feed_fn)(void *, const float *, int, int, void **, int *);
@@ -83,6 +97,16 @@ struct pc_pk_sas {
 	sas_feed_fn feed;
 	sas_free_fn stream_free;
 	free_sas_fn free_results;
+};
+
+struct pc_pk_diar_stream {
+	pc_pk_diar *diar;
+	void *stream;
+	diar_stream_feed_fn feed;
+	diar_stream_active_fn active;
+	diar_stream_free_fn stream_free;
+	free_diar_segs_fn free_segs;
+	diar_stream_time_fn time;
 };
 
 static void set_err(char *err, size_t len, const char *fmt, ...)
@@ -342,6 +366,144 @@ void pc_pk_diar_close(pc_pk_diar *d)
 	if (d->lib)
 		FreeLibrary(d->lib);
 	free(d);
+}
+
+static int copy_diar_segments(parakeet_diar_segment *segs, int n, pc_diar_segment *out,
+			      int max_segments, int *count)
+{
+	int copy = n;
+
+	if (!count)
+		return -1;
+	*count = 0;
+	if (!segs || n <= 0)
+		return 0;
+	if (copy > max_segments)
+		copy = max_segments;
+	for (int i = 0; i < copy; ++i) {
+		out[i].speaker = segs[i].speaker;
+		out[i].start = (double)segs[i].start;
+		out[i].end = (double)segs[i].end;
+	}
+	*count = copy;
+	return 0;
+}
+
+pc_pk_diar_stream *pc_pk_diar_stream_open(pc_pk_diar *diar, int latency, char *err,
+					  size_t err_len)
+{
+	diar_stream_begin_fn begin;
+	pc_pk_diar_stream *s;
+
+	if (!diar || !diar->ctx || !diar->lib) {
+		set_err(err, err_len, "diarization model is not loaded");
+		return NULL;
+	}
+	begin = (diar_stream_begin_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_diarize_stream_begin_latency");
+	if (!begin) {
+		set_err(err, err_len, "runtime has no streaming diarization API");
+		return NULL;
+	}
+	s = calloc(1, sizeof(*s));
+	if (!s) {
+		set_err(err, err_len, "out of memory");
+		return NULL;
+	}
+	s->diar = diar;
+	s->feed = (diar_stream_feed_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_diarize_stream_feed");
+	s->active = (diar_stream_active_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_diarize_stream_active");
+	s->stream_free = (diar_stream_free_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_diarize_stream_free");
+	s->free_segs = (free_diar_segs_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_free_diar_segments");
+	s->time = (diar_stream_time_fn)GetProcAddress(
+		diar->lib, "parakeet_capi_diarize_stream_time");
+	if (!s->feed || !s->active || !s->stream_free || !s->free_segs) {
+		set_err(err, err_len, "runtime is missing streaming diarization entry points");
+		free(s);
+		return NULL;
+	}
+	s->stream = begin(diar->ctx, latency);
+	if (!s->stream) {
+		const char *reason = diar->last_error ? diar->last_error(diar->ctx) : NULL;
+		set_err(err, err_len, "could not start streaming diarization: %s",
+			(reason && *reason) ? reason : "unknown error");
+		free(s);
+		return NULL;
+	}
+	return s;
+}
+
+void pc_pk_diar_stream_close(pc_pk_diar_stream *s)
+{
+	if (!s)
+		return;
+	if (s->stream && s->stream_free)
+		s->stream_free(s->stream);
+	free(s);
+}
+
+int pc_pk_diar_stream_feed(pc_pk_diar_stream *s, const float *pcm, size_t frames, int is_last,
+			   pc_diar_segment *out, int max_segments, int *count, char *err,
+			   size_t err_len)
+{
+	parakeet_diar_segment *segs = NULL;
+	int n = 0, rc;
+
+	if (count)
+		*count = 0;
+	if (!s || !s->stream || !s->feed || !out || !count || max_segments <= 0) {
+		set_err(err, err_len, "invalid streaming diarization request");
+		return -1;
+	}
+	rc = s->feed(s->stream, pcm, (int)frames, is_last, (void **)&segs, &n);
+	if (rc != 0) {
+		const char *reason = s->diar && s->diar->last_error
+				     ? s->diar->last_error(s->diar->ctx)
+				     : NULL;
+		set_err(err, err_len, "streaming diarization feed failed: %s",
+			(reason && *reason) ? reason : "unknown error");
+		if (segs && s->free_segs)
+			s->free_segs(segs);
+		return -1;
+	}
+	rc = copy_diar_segments(segs, n, out, max_segments, count);
+	if (segs && s->free_segs)
+		s->free_segs(segs);
+	return rc;
+}
+
+int pc_pk_diar_stream_active(pc_pk_diar_stream *s, pc_diar_segment *out, int max_segments,
+			     int *count, char *err, size_t err_len)
+{
+	parakeet_diar_segment *segs = NULL;
+	int n = 0, rc;
+
+	if (count)
+		*count = 0;
+	if (!s || !s->stream || !s->active || !out || !count || max_segments <= 0) {
+		set_err(err, err_len, "invalid streaming diarization request");
+		return -1;
+	}
+	rc = s->active(s->stream, (void **)&segs, &n);
+	if (rc != 0) {
+		set_err(err, err_len, "streaming diarization active query failed");
+		if (segs && s->free_segs)
+			s->free_segs(segs);
+		return -1;
+	}
+	rc = copy_diar_segments(segs, n, out, max_segments, count);
+	if (segs && s->free_segs)
+		s->free_segs(segs);
+	return rc;
+}
+
+float pc_pk_diar_stream_time(pc_pk_diar_stream *s)
+{
+	return (s && s->stream && s->time) ? s->time(s->stream) : 0.0f;
 }
 
 int pc_pk_transcribe_diarized_json(pc_parakeet *asr, pc_pk_diar *diar, const float *pcm,

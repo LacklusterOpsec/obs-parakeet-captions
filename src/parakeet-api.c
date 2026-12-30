@@ -22,6 +22,8 @@ typedef void *(*stream_begin_fn)(void *, const char *);
 typedef char *(*stream_feed_fn)(void *, const float *, int);
 typedef char *(*stream_finalize_fn)(void *);
 typedef void (*stream_free_fn)(void *);
+typedef int (*stream_reset_fn)(void *);
+typedef int (*stream_caps_fn)(const void *);
 typedef int (*set_device_fn)(const char *);
 typedef const char *(*device_error_fn)(void);
 typedef const char *(*active_device_fn)(void);
@@ -41,6 +43,8 @@ struct pc_parakeet {
 	stream_feed_fn stream_feed;
 	stream_finalize_fn stream_finalize;
 	stream_free_fn stream_free;
+	stream_reset_fn stream_reset;
+	stream_caps_fn stream_caps;
 };
 
 struct pc_pk_stream {
@@ -197,6 +201,8 @@ static pc_parakeet *open_impl(const char *library_path, const char *model_path,
 	pk->stream_feed = (stream_feed_fn)lookup(pk->lib, "parakeet_capi_stream_feed_json");
 	pk->stream_finalize = (stream_finalize_fn)lookup(pk->lib, "parakeet_capi_stream_finalize_json");
 	pk->stream_free = (stream_free_fn)lookup(pk->lib, "parakeet_capi_stream_free");
+	pk->stream_reset = (stream_reset_fn)lookup(pk->lib, "parakeet_capi_stream_reset");
+	pk->stream_caps = (stream_caps_fn)lookup(pk->lib, "parakeet_capi_stream_caps");
 
 	if (!load || !load_error || !abi_version || !pk->last_error || !pk->free_ctx ||
 	    !pk->free_string || !pk->transcribe_lang) {
@@ -359,6 +365,20 @@ static int copy_json(pc_parakeet *pk, char *json, char *out, size_t out_len, cha
 	snprintf(out, out_len, "%s", json);
 	pk->free_string(json);
 	return 0;
+}
+
+int pc_pk_stream_caps(const pc_parakeet *pk)
+{
+	if (!pk || !pk->ctx || !pk->stream_caps)
+		return 0;
+	return pk->stream_caps(pk->ctx);
+}
+
+int pc_pk_stream_reset(pc_pk_stream *s)
+{
+	if (!s || !s->stream || !s->pk || !s->pk->stream_reset)
+		return -1;
+	return s->pk->stream_reset(s->stream);
 }
 
 pc_pk_stream *pc_pk_stream_open(pc_parakeet *pk, const char *language)
