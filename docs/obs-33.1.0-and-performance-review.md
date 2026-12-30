@@ -82,8 +82,7 @@ No plugin `src/` changes are expected. Required and recommended updates:
    edits.
 5. If publishing new packages, rebuild the plugin DLL and run
    `native/package.ps1`; the CUDA/Vulkan runtime DLLs are independent of the
-   OBS version. Consider a plugin version bump (`0.3.0` -> `0.3.1`) for a new
-   release.
+   OBS version. The performance work is included in the `0.4.0` release.
 
 ### Compatibility trade-off
 
