@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/neighborhoodwatch.png" width="280" alt="Neighborhood watch sign">
+</p>
+
 # obs-parakeet-captions
 
 [![License: GPL v2](https://img.shields.io/badge/License-GPLv2-blue.svg)](LICENSE)
