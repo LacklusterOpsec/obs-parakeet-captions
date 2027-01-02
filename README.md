@@ -48,29 +48,40 @@ recordings and accessibility without sending audio anywhere.
 
 ## Install (release package)
 
-**For users:** download a release zip, extract it into the OBS installation
-root, and restart OBS. You do **not** need Visual Studio, CMake, Python or the
-CUDA toolkit.
+**For users:** download a release setup EXE (or zip), install/extract it into
+the OBS installation root, and restart OBS. You do **not** need Visual Studio,
+CMake, Python or the CUDA toolkit.
 
-1. Download one zip from [Releases](https://github.com/LacklusterOpsec/obs-parakeet-captions/releases):
-   - `obs-parakeet-captions-cuda13.5.zip` (~505 MB) — modern CUDA variant for
-     Turing (GTX 16 / RTX 20) and newer on driver R580+. Try this first on a
-     current NVIDIA system.
-   - `obs-parakeet-captions-cuda12.9.zip` (~704 MB) — wide CUDA variant for
-     Maxwell / Pascal / Volta through Blackwell on driver 528.33+.
-   - `obs-parakeet-captions-vulkan.zip` (~19 MB, ~74 MB installed) — Vulkan
-     variant for NVIDIA, AMD or Intel GPUs with a Vulkan 1.3-capable driver;
-     uses the system Vulkan loader (`vulkan-1.dll`) instead of shipping CUDA
-     DLLs.
-2. Close OBS. Extract the zip into the OBS installation root (default
-   `C:\Program Files\obs-studio`), merging/overwriting folders so
-   `obs-plugins\64bit\` and `data\obs-plugins\obs-parakeet-captions\` land in
-   the right place. Extracting into `Program Files` needs elevation.
+1. Download one package from [Releases](https://github.com/LacklusterOpsec/obs-parakeet-captions/releases):
+   - `obs-parakeet-captions-0.4.0-cuda13.5-setup.exe` (~478 MB) — modern CUDA
+     variant for Turing (GTX 16 / RTX 20) and newer on driver R580+. Try this
+     first on a current NVIDIA system.
+   - `obs-parakeet-captions-0.4.0-cuda12.9-setup.exe` (~587 MB) — wide CUDA
+     variant for Maxwell / Pascal / Volta through Blackwell on driver 528.33+.
+   - `obs-parakeet-captions-0.4.0-vulkan-setup.exe` (~8 MB) — Vulkan variant
+     for NVIDIA, AMD or Intel GPUs with a Vulkan 1.3-capable driver; uses the
+     system Vulkan loader (`vulkan-1.dll`) instead of shipping CUDA DLLs.
+   - Zip packages (`obs-parakeet-captions-cuda13.5.zip`, `-cuda12.9.zip`,
+     `-vulkan.zip`) are also provided for manual extraction.
+2. Close OBS. Run the setup EXE: it detects the OBS installation from the
+   registry (default `C:\Program Files\obs-studio`), refuses to install while
+   `obs64.exe` is running, and replaces that variant's plugin and runtime files.
+   Installing a different variant upgrades the same entry and removes stale
+   runtime DLLs. The installer and uninstaller **never** touch user data under
+   `%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\` (models,
+   `speakers.json`, saved settings); uninstalling removes only the plugin
+   payload under the OBS installation folder.
+
+   To install manually instead, close OBS and extract a zip into the OBS
+   installation root (default `C:\Program Files\obs-studio`), merging/overwriting
+   folders so `obs-plugins\64bit\` and
+   `data\obs-plugins\obs-parakeet-captions\` land in the right place. Extracting
+   into `Program Files` needs elevation.
 3. Start OBS. Add **Parakeet Captions** as a filter on any audio source, then
    download a model with **Open model manager…** (or point **Model** at a local
-   `.gguf` file). Models are not bundled in the zip; nothing is downloaded until
-   you choose one. Every zip includes `LICENSE`, `THIRD_PARTY_NOTICES.md` and
-   NVIDIA's CUDA EULA texts.
+   `.gguf` file). Models are not bundled in any package; nothing is downloaded
+   until you choose one. Every package includes `LICENSE`,
+   `THIRD_PARTY_NOTICES.md` and NVIDIA's CUDA EULA texts.
 
 Developers building locally: see [Build from source](#build-from-source-developers).
 
@@ -529,6 +540,26 @@ runtime under `data\obs-plugins\obs-parakeet-captions\bin\` (dominated by
 zip root. Extract the package you need into the OBS installation root; no models
 are included. Variants cannot be merged into one folder because each provides
 its own `pkc_ggml*.dll` backend under the same runtime DLL base names.
+
+### Setup installers (Inno Setup 6)
+
+Install Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then wrap the
+staged packages from `native/package.ps1` into per-variant setup EXEs:
+
+```powershell
+pwsh -File native/build-installer.ps1
+# one variant only:
+pwsh -File native/build-installer.ps1 -RuntimeVariant cuda13.5
+```
+
+Outputs land in `dist\installers\` as
+`obs-parakeet-captions-<version>-<variant>-setup.exe`. The script uses
+`native/installer.iss`, detects `ISCC.exe` from PATH, `%LOCALAPPDATA%\Programs`
+or Program Files, and accepts `-Version` / `-ISCC` overrides. The installer
+writes only beneath the OBS installation directory (`{app}`) and preserves
+`%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\` (models,
+`speakers.json`, settings). For an unprivileged layout test, pass `/CURRENTUSER`
+on the command line with `/DIR=<temp OBS folder>`.
 
 ## Settings pane
 

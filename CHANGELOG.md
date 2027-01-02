@@ -12,6 +12,13 @@ and this project adheres to
 
 ### Added
 
+- Per-variant Windows setup installers built with Inno Setup 6
+  (`obs-parakeet-captions-0.4.0-<variant>-setup.exe`), produced by
+  `native/build-installer.ps1` / `native/installer.iss`. The installer detects
+  the OBS installation, refuses to run while OBS is open, replaces stale runtime
+  DLLs when switching variants, and leaves user models, `speakers.json` and
+  settings under `%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\`
+  untouched on install and uninstall.
 - Live partial captions now include the currently open word, taken from the
   streaming runtime's `"text"` deltas instead of waiting for the next word to
   finalize it; finalized words continue to supply timing and SRT cues.

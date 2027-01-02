@@ -85,6 +85,16 @@ variant. Do not merge variants into one folder: each contains its own
 `pkc_ggml*.dll` backend, and the CUDA variants depend on different CUDA runtime
 major versions.
 
+To also build per-variant Windows setup EXEs with Inno Setup 6:
+
+```powershell
+pwsh -File native/build-installer.ps1
+```
+
+The installers are written to `dist\installers\` and only touch files under the
+OBS installation directory; `%APPDATA%\obs-studio\plugin_config\obs-parakeet-captions\`
+(models, `speakers.json`, settings) is left intact by install and uninstall.
+
 ## Testing in OBS
 
 Before opening a pull request that changes UI, worker, model/download or speaker
